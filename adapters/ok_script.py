@@ -36,15 +36,23 @@ def parse_ok_script_log(task: dict, since_ts: float, offset: int = 0) -> dict:
                 break
 
     errors = []
-    for line in lines:
-        if " INFO " in line or " INFO [" in line or "DEBUG" in line:
-            continue
-        if SUMMARY_OK_RE.search(line):
-            continue
-        if any(k in line for k in error_kws):
-            cleaned = line.strip()[:200]
-            if cleaned and cleaned not in errors:
-                errors.append(cleaned)
+    if not sentinel_matched:
+        for line in lines:
+            if " INFO " in line or " INFO [" in line or "DEBUG" in line:
+                continue
+            if SUMMARY_OK_RE.search(line):
+                continue
+            if any(k in line for k in error_kws):
+                cleaned = line.strip()[:200]
+                if cleaned and cleaned not in errors:
+                    errors.append(cleaned)
+    else:
+        # Task completed cleanly; only surface explicit non-zero task failure lines
+        for line in lines:
+            if re.search(r"失败\s*[1-9]\d*\s*项|未完成[:：]", line):
+                cleaned = line.strip()[:200]
+                if cleaned and cleaned not in errors:
+                    errors.append(cleaned)
 
     return {
         "log_file": str(log_path),

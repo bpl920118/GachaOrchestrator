@@ -34,6 +34,8 @@ def parse_maa_log(task: dict, since_ts: float, offset: int = 0) -> dict:
     for line in lines:
         if " INFO " in line or "[INF]" in line or "[TRC]" in line or " DEBUG " in line or " TRACE " in line:
             continue
+        if sentinel_matched and "連線失敗" in line:
+            continue
         if any(k in line for k in error_kws):
             cleaned = line.strip()[:200]
             if cleaned and cleaned not in errors:
