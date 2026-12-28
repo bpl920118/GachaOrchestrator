@@ -178,8 +178,8 @@ class MonitorPage(QWidget):
         header.addStretch(1)
 
         self.btn_pull_time = PushButton(FIF.DATE_TIME, "抓取系統排程時間", self)
-        self.btn_inspect = PrimaryPushButton(FIF.SEARCH, "立即巡檢並發送戰報", self)
-        self.btn_sync = PushButton(FIF.SYNC, "設定每日巡檢時間", self)
+        self.btn_inspect = PrimaryPushButton(FIF.SEARCH, "立即檢查並通知", self)
+        self.btn_sync = PushButton(FIF.SYNC, "設定每日檢查時間", self)
         header.addWidget(self.btn_pull_time)
         header.addWidget(self.btn_inspect)
         header.addWidget(self.btn_sync)
@@ -237,6 +237,8 @@ class MonitorPage(QWidget):
         self.cb_adapter = ComboBox(self)
         self.cb_adapter.addItems(["generic", "ok_script", "march7th", "maa"])
         self.ed_log = LineEdit(self)
+        self.ed_win_task = LineEdit(self)
+        self.ed_win_task.setPlaceholderText("選填：用於失敗自動補跑")
         self.btn_browse_log = PushButton(FIF.FOLDER, "瀏覽", self)
         log_row = QHBoxLayout()
         log_row.addWidget(self.ed_log)
@@ -255,6 +257,7 @@ class MonitorPage(QWidget):
         form.addRow(BodyLabel("日誌解析器", self), self.cb_adapter)
         form.addRow(self.lbl_succ, self.ed_succ)
         form.addRow(self.lbl_err, self.ed_err)
+        form.addRow(BodyLabel("原排程名稱", self), self.ed_win_task)
         form.addRow(BodyLabel("Log 路徑", self), log_row)
 
         right_lay.addLayout(form)
@@ -338,6 +341,7 @@ class MonitorPage(QWidget):
         self.cb_adapter.setCurrentText(t.get("adapter", "generic"))
         self.ed_succ.setText(", ".join(t.get("success_keywords", [])))
         self.ed_err.setText(", ".join(t.get("error_keywords", [])))
+        self.ed_win_task.setText(t.get("windows_task_name", ""))
         self.ed_log.setText(t.get("log_glob", ""))
         self._toggle_generic(self.cb_adapter.currentText())
 
@@ -354,6 +358,7 @@ class MonitorPage(QWidget):
         t["schedule_time"] = self.ed_time.text().strip() or "08:00"
         t["display_name"] = self.ed_name.text().strip() or self.current_tid
         t["adapter"] = self.cb_adapter.currentText()
+        t["windows_task_name"] = self.ed_win_task.text().strip()
         t["log_glob"] = self.ed_log.text().strip()
 
         succ = [k.strip() for k in self.ed_succ.text().split(",") if k.strip()]
@@ -426,6 +431,7 @@ class MonitorPage(QWidget):
             for wt in win_tasks:
                 act = (wt.get("Action") or "").lower()
                 if hint and hint in act:
+                    t["windows_task_name"] = wt.get("TaskName", "")
                     times = re.findall(r"T(\d{2}:\d{2}):\d{2}", wt.get("Triggers") or "")
                     if times:
                         t["schedule_time"] = times[0]

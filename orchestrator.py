@@ -1,14 +1,18 @@
-"""GachaOrchestrator: Pure, lightweight log monitor & Discord Webhook reporter."""
+"""GachaOrchestrator: Log monitor + serial auto-rerun via original Windows Tasks + Discord Webhook."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import subprocess
 import sys
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List
+
+import psutil
 
 from adapters import analyze_task_log
 from notifier.discord_webhook import send_discord_webhook
@@ -29,15 +33,35 @@ def load_env(env_path: Path) -> None:
         os.environ.setdefault(key.strip(), val.strip().strip('"').strip("'"))
 
 
-def inspect_task(task_id: str, task: dict) -> dict:
+def is_any_process_running(names: List[str]) -> bool:
+    targets = {n.lower() for n in names}
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if (proc.info.get("name") or "").lower() in targets:
+                return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return False
+
+
+def kill_processes(names: List[str]) -> None:
+    for name in names:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/IM", name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+
+def inspect_task(task_id: str, task: dict, since_ts: float | None = None) -> dict:
     """Read-only inspection of today's log file for a configured tool."""
     name = task.get("display_name", task_id)
     if not task.get("enabled", True):
         return {"id": task_id, "name": name, "status": "SKIPPED", "attempts": 1, "duration_sec": 0, "errors": []}
 
-    today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    cutoff = since_ts if since_ts is not None else datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     adapter = task.get("adapter", "generic")
-    log_info = analyze_task_log(adapter, task, today_start)
+    log_info = analyze_task_log(adapter, task, cutoff)
 
     if not log_info.get("log_file"):
         status = "MISSING_LOG"
@@ -61,10 +85,76 @@ def inspect_task(task_id: str, task: dict) -> dict:
     }
 
 
+def rerun_via_windows_scheduler(task_id: str, task: dict) -> dict:
+    """Clean leftover game processes, trigger original Windows Scheduled Task, and wait serially."""
+    name = task.get("display_name", task_id)
+    tn = (task.get("windows_task_name") or "").strip()
+    if not tn:
+        return {"id": task_id, "name": name, "status": "FAILED", "attempts": 1, "duration_sec": 0, "errors": ["未設定原 Windows 排程名稱，無法自動補跑"]}
+
+    cleanup = task.get("cleanup_processes", [])
+    watch = task.get("watch_processes", [])
+    timeout_sec = int(task.get("rerun_timeout_sec", 1800))
+    adapter = task.get("adapter", "generic")
+
+    if cleanup:
+        kill_processes(cleanup)
+        time.sleep(5)
+
+    start_ts = time.time()
+    res = subprocess.run(["schtasks", "/Run", "/TN", tn], capture_output=True, text=True)
+    if res.returncode != 0:
+        return {
+            "id": task_id,
+            "name": name,
+            "status": "FAILED",
+            "attempts": 2,
+            "duration_sec": 0,
+            "errors": [f"呼叫原排程「{tn}」失敗: {(res.stderr or res.stdout).strip()}"],
+        }
+
+    # Wait for the triggered task to start and finish (or hit sentinel / timeout)
+    time.sleep(15)
+    deadline = start_ts + timeout_sec
+    while time.time() < deadline:
+        log_info = analyze_task_log(adapter, task, start_ts)
+        if log_info.get("sentinel_matched"):
+            time.sleep(5)
+            break
+        if watch and not is_any_process_running(watch):
+            break
+        time.sleep(10)
+
+    if cleanup:
+        kill_processes(cleanup)
+
+    final_info = analyze_task_log(adapter, task, start_ts)
+    elapsed = int(time.time() - start_ts)
+    if final_info.get("errors"):
+        status = "WARN_ERRORS"
+    elif final_info.get("sentinel_matched") or elapsed >= 30:
+        status = "HEALED"
+    else:
+        status = "FAILED"
+
+    return {
+        "id": task_id,
+        "name": name,
+        "status": status,
+        "attempts": 2,
+        "duration_sec": elapsed,
+        "last_stage": final_info.get("last_stage"),
+        "errors": final_info.get("errors", []),
+        "log_file": final_info.get("log_file"),
+        "screenshot": None,
+    }
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="GachaOrchestrator - 純日誌巡檢與 Discord 通知")
-    parser.add_argument("--config", default=str(BASE_DIR / "tasks.json"), help="設定檔路徑 (預設 tasks.json)")
-    parser.add_argument("--task", help="僅巡檢單一項目 ID")
+    parser = argparse.ArgumentParser(description="GachaOrchestrator - 日誌巡檢與失敗自動補跑")
+    parser.add_argument("--config", default=str(BASE_DIR / "tasks.json"), help="設定檔路徑")
+    parser.add_argument("--task", help="僅檢查單一項目 ID")
+    parser.add_argument("--no-heal", action="store_true", help="只檢查日誌，不自動補跑失敗項目")
     parser.add_argument("--no-notify", action="store_true", help="不發送 Discord Webhook")
     args = parser.parse_args()
 
@@ -77,6 +167,7 @@ def main() -> int:
 
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     tasks_map: Dict[str, dict] = cfg.get("tasks", {})
+    auto_rerun = bool(cfg.get("auto_rerun_on_fail", True)) and not args.no_heal
 
     if args.task:
         if args.task not in tasks_map:
@@ -91,10 +182,18 @@ def main() -> int:
         label = "daily-inspect"
 
     started_dt = datetime.now()
-    results: List[dict] = [inspect_task(tid, tasks_map[tid]) for tid in ordered_ids]
-    finished_dt = datetime.now()
+    results: List[dict] = []
 
-    ok_count = sum(1 for r in results if r["status"] == "OK")
+    for tid in ordered_ids:
+        t = tasks_map[tid]
+        res = inspect_task(tid, t)
+        if auto_rerun and res["status"] in ("WARN_ERRORS", "INCOMPLETE", "MISSING_LOG") and t.get("windows_task_name"):
+            print(f"[{tid}] 偵測到狀態 {res['status']}，透過原排程「{t['windows_task_name']}」串行補跑 1 次...")
+            res = rerun_via_windows_scheduler(tid, t)
+        results.append(res)
+
+    finished_dt = datetime.now()
+    ok_count = sum(1 for r in results if r["status"] in ("OK", "HEALED"))
     report = {
         "profile": label,
         "webhook_username": cfg.get("webhook_username", "二遊腳本監督員"),
