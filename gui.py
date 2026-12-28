@@ -142,12 +142,16 @@ def detect_task_template(exe_path: Path) -> tuple[str, dict]:
 
     # 2. March7th Assistant
     if "march7th" in stem or stem == "m7a":
-        assistant = root / "March7th Assistant.exe"
-        target_exe = assistant if assistant.is_file() else exe_path
+        m7a = root / "m7a.exe"
+        if m7a.is_file():
+            cmd = [str(m7a), "--non-interactive", "--after-finish", "Exit"]
+        else:
+            assistant = root / "March7th Assistant.exe"
+            cmd = [str(assistant if assistant.is_file() else exe_path), "--autostart"]
         return "march7th", {
             "enabled": True,
             "display_name": "March7th",
-            "cmd": [str(target_exe), "--autostart"],
+            "cmd": cmd,
             "cwd": str(root),
             "wait_mode": "process_exit",
             "timeout_sec": 5400,

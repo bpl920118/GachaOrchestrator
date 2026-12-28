@@ -44,7 +44,12 @@
     "march7th": {
       "enabled": true,
       "display_name": "March7th",
-      "cmd": ["C:\\Path\\To\\March7thAssistant\\March7th Assistant.exe", "--autostart"],
+      "cmd": [
+        "C:\\Path\\To\\March7thAssistant\\m7a.exe",
+        "--non-interactive",
+        "--after-finish",
+        "Exit"
+      ],
       "cwd": "C:\\Path\\To\\March7thAssistant",
       "wait_mode": "process_exit",
       "timeout_sec": 5400,
