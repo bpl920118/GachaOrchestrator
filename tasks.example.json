@@ -1,63 +1,25 @@
 {
   "webhook_username": "二遊腳本監督員",
-  "schedules": {
-    "morning": "05:05",
-    "afternoon": "16:00"
-  },
-  "profiles": {
-    "morning": ["maa", "ok_nte", "yes_bd2", "maa_end", "ok_ww", "march7th"],
-    "afternoon": ["maa"]
-  },
+  "inspect_time": "09:00",
   "tasks": {
     "maa": {
       "enabled": true,
+      "schedule_time": "04:00",
       "display_name": "MAA",
-      "cmd": ["C:\\Path\\To\\MAA\\MAA.exe"],
-      "cwd": "C:\\Path\\To\\MAA",
-      "wait_mode": "log_sentinel",
-      "timeout_sec": 1800,
-      "max_retries": 0,
-      "cleanup_processes": ["MAA.exe"],
-      "windows_task_name": "",
       "adapter": "maa",
       "log_glob": "C:\\Path\\To\\MAA\\debug\\asst.log"
     },
     "ok_nte": {
       "enabled": true,
+      "schedule_time": "06:05",
       "display_name": "OK-NTE",
-      "cmd": [
-        "C:\\Path\\To\\OK-NTE\\data\\apps\\ok-nte\\python\\pythonw.exe",
-        "main.py",
-        "-t",
-        "src.tasks.daily.DailyRoutineTask.DailyRoutineTask",
-        "-e"
-      ],
-      "cwd": "C:\\Path\\To\\OK-NTE\\data\\apps\\ok-nte\\working",
-      "wait_mode": "process_exit",
-      "timeout_sec": 1500,
-      "min_valid_sec": 120,
-      "max_retries": 1,
-      "retry_delay_sec": 30,
-      "cleanup_processes": ["HTGame.exe"],
-      "windows_task_name": "日常任务_63d23afb",
       "adapter": "ok_script",
       "log_glob": "C:\\Path\\To\\OK-NTE\\logs\\app.*"
     },
     "march7th": {
       "enabled": true,
+      "schedule_time": "04:05",
       "display_name": "March7th",
-      "cmd": [
-        "C:\\Path\\To\\March7thAssistant\\m7a.exe",
-        "--non-interactive",
-        "--after-finish",
-        "Exit"
-      ],
-      "cwd": "C:\\Path\\To\\March7thAssistant",
-      "wait_mode": "process_exit",
-      "timeout_sec": 5400,
-      "max_retries": 0,
-      "cleanup_processes": ["StarRail.exe", "March7th Assistant.exe", "m7a.exe"],
-      "windows_task_name": "March7thAssistantAutostart",
       "adapter": "march7th",
       "log_glob": "C:\\Path\\To\\March7thAssistant\\userdata\\logs\\20*.log"
     }

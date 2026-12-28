@@ -1,21 +1,22 @@
-"""GachaOrchestrator Win11 Fluent Design GUI (PyQt5 + PyQt-Fluent-Widgets)."""
+"""GachaOrchestrator Win11 Fluent Design GUI (Pure Log Monitor & Notifier)."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QHeaderView,
+    QInputDialog,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -34,14 +35,11 @@ from qfluentwidgets import (
     PlainTextEdit,
     PrimaryPushButton,
     PushButton,
-    ScrollArea,
-    SpinBox,
     StrongBodyLabel,
     SubtitleLabel,
     SwitchButton,
     TableWidget,
     Theme,
-    ToolButton,
     setTheme,
 )
 
@@ -62,155 +60,72 @@ def ensure_local_files() -> None:
         ENV_PATH.write_text("DISCORD_WEBHOOK_URL=\n", encoding="utf-8")
 
 
-def detect_task_template(exe_path: Path) -> tuple[str, dict]:
-    """Auto-detect known gacha automation tools and fill CLI, logs, and cleanup rules."""
-    stem = exe_path.stem.lower()
-    root = exe_path.parent
+def detect_monitor_template(folder: Path) -> tuple[str, dict]:
+    """Auto-detect a gacha script's log path and adapter from its folder."""
+    name_low = folder.name.lower()
 
-    # 1. ok-script family (ok-nte, ok-ww, ok-sp, yes-bd2)
-    apps_dir = root / "data" / "apps"
-    if apps_dir.is_dir():
-        sub_apps = [d for d in apps_dir.iterdir() if d.is_dir()]
-        if sub_apps:
-            app_dir = sub_apps[0]
-            pyw = app_dir / "python" / "pythonw.exe"
-            working = app_dir / "working"
-            main_py = working / "main.py"
-            if pyw.is_file() and main_py.is_file():
-                app_name = app_dir.name.lower()
-                if "ok-ww" in app_name or "ok-ww" in stem:
-                    return "ok_ww", {
-                        "enabled": True,
-                        "display_name": "OK-WW",
-                        "cmd": [str(pyw), "main.py", "-t", "src.task.DailyTask.DailyTask", "-e"],
-                        "cwd": str(working),
-                        "wait_mode": "process_exit",
-                        "timeout_sec": 1800,
-                        "min_valid_sec": 180,
-                        "max_retries": 1,
-                        "retry_delay_sec": 60,
-                        "retry_on_keywords": ["更新", "重启", "restart"],
-                        "cleanup_processes": ["Client-Win64-Shipping.exe", "Wuthering Waves.exe"],
-                        "adapter": "ok_script",
-                        "log_glob": str(root / "logs" / "app.*"),
-                    }
-                if "ok-nte" in app_name or "ok-nte" in stem:
-                    return "ok_nte", {
-                        "enabled": True,
-                        "display_name": "OK-NTE",
-                        "cmd": [str(pyw), "main.py", "-t", "src.tasks.daily.DailyRoutineTask.DailyRoutineTask", "-e"],
-                        "cwd": str(working),
-                        "wait_mode": "process_exit",
-                        "timeout_sec": 1500,
-                        "min_valid_sec": 120,
-                        "max_retries": 1,
-                        "retry_delay_sec": 30,
-                        "cleanup_processes": ["NTE.exe"],
-                        "adapter": "ok_script",
-                        "log_glob": str(root / "logs" / "app.*"),
-                    }
-                if "yes-bd2" in app_name or "yes-bd2" in stem:
-                    return "yes_bd2", {
-                        "enabled": True,
-                        "display_name": "yes-bd2",
-                        "cmd": [str(pyw), "-E", "-s", str(main_py), "--scheduled-start"],
-                        "cwd": str(working),
-                        "wait_mode": "process_exit",
-                        "timeout_sec": 1800,
-                        "min_valid_sec": 120,
-                        "max_retries": 1,
-                        "retry_delay_sec": 30,
-                        "cleanup_processes": ["BrownDust II.exe"],
-                        "adapter": "ok_script",
-                        "log_glob": str(root / "logs" / "app.*.txt"),
-                    }
-                if "ok-sp" in app_name or "ok-sp" in stem:
-                    return "ok_sp", {
-                        "enabled": True,
-                        "display_name": "ok-sp",
-                        "cmd": [str(pyw), "main.py", "-t", "DailyUnifiedTask", "-e"],
-                        "cwd": str(working),
-                        "wait_mode": "process_exit",
-                        "timeout_sec": 1800,
-                        "min_valid_sec": 120,
-                        "max_retries": 1,
-                        "retry_delay_sec": 30,
-                        "cleanup_processes": ["SilverPalace.exe"],
-                        "adapter": "ok_script",
-                        "log_glob": str(root / "logs" / "app.*"),
-                    }
-
-    # 2. March7th Assistant
-    if "march7th" in stem or stem == "m7a":
-        m7a = root / "m7a.exe"
-        if m7a.is_file():
-            cmd = [str(m7a), "--non-interactive", "--after-finish", "Exit"]
-        else:
-            assistant = root / "March7th Assistant.exe"
-            cmd = [str(assistant if assistant.is_file() else exe_path), "--autostart"]
+    if (folder / "userdata" / "logs").is_dir() or "march7th" in name_low:
         return "march7th", {
             "enabled": True,
+            "schedule_time": "04:05",
             "display_name": "March7th",
-            "cmd": cmd,
-            "cwd": str(root),
-            "wait_mode": "process_exit",
-            "timeout_sec": 5400,
-            "max_retries": 0,
-            "cleanup_processes": ["StarRail.exe", "March7th Assistant.exe", "m7a.exe"],
             "adapter": "march7th",
-            "log_glob": str(root / "userdata" / "logs" / "20*.log"),
+            "log_glob": str(folder / "userdata" / "logs" / "20*.log"),
         }
 
-    # 3. MaaEnd & MAA
-    if "maaend" in stem:
-        return "maa_end", {
-            "enabled": True,
-            "display_name": "MaaEnd",
-            "cmd": [str(exe_path), "--autostart"],
-            "cwd": str(root),
-            "wait_mode": "log_sentinel",
-            "timeout_sec": 1800,
-            "max_retries": 0,
-            "cleanup_processes": ["MaaEnd.exe", "Endfield.exe"],
-            "adapter": "maa",
-            "log_glob": str(root / "debug" / "*.log"),
-        }
-    if stem == "maa":
+    if (folder / "debug" / "asst.log").is_file() or name_low == "maa":
         return "maa", {
             "enabled": True,
+            "schedule_time": "04:00",
             "display_name": "MAA",
-            "cmd": [str(exe_path)],
-            "cwd": str(root),
-            "wait_mode": "log_sentinel",
-            "timeout_sec": 1800,
-            "max_retries": 0,
-            "cleanup_processes": ["MAA.exe"],
             "adapter": "maa",
-            "log_glob": str(root / "debug" / "asst.log"),
+            "log_glob": str(folder / "debug" / "asst.log"),
         }
 
-    # 4. Generic fallback
+    if "maaend" in name_low:
+        return "maa_end", {
+            "enabled": True,
+            "schedule_time": "06:35",
+            "display_name": "MaaEnd",
+            "adapter": "maa",
+            "log_glob": str(folder / "debug" / "*.log"),
+        }
+
+    if "yes-bd2" in name_low:
+        return "yes_bd2", {
+            "enabled": True,
+            "schedule_time": "08:00",
+            "display_name": "yes-bd2",
+            "adapter": "ok_script",
+            "log_glob": str(folder / "logs" / "app.*.txt"),
+        }
+
+    if (folder / "data" / "apps").is_dir() or name_low.startswith("ok-"):
+        tid = name_low.replace("-", "_")
+        return tid, {
+            "enabled": True,
+            "schedule_time": "06:00",
+            "display_name": folder.name,
+            "adapter": "ok_script",
+            "log_glob": str(folder / "logs" / "app.*"),
+        }
+
     log_glob = ""
-    for candidate in ("logs", "log", "debug"):
-        if (root / candidate).is_dir():
-            log_glob = str(root / candidate / "*.log")
+    for sub in ("logs", "log", "debug"):
+        if (folder / sub).is_dir():
+            log_glob = str(folder / sub / "*.log")
             break
-    tid = stem.replace(" ", "_").replace("-", "_")
+    tid = name_low.replace(" ", "_").replace("-", "_")
     return tid, {
         "enabled": True,
-        "display_name": exe_path.stem,
-        "cmd": [str(exe_path)],
-        "cwd": str(root),
-        "wait_mode": "process_exit",
-        "timeout_sec": 1800,
-        "max_retries": 1,
-        "cleanup_processes": [exe_path.name],
+        "schedule_time": "08:00",
+        "display_name": folder.name,
         "adapter": "generic",
         "log_glob": log_glob,
     }
 
 
-class RunnerThread(QThread):
+class InspectThread(QThread):
     """Run orchestrator.py in background without freezing the UI."""
 
     line_ready = pyqtSignal(str)
@@ -238,15 +153,15 @@ class RunnerThread(QThread):
         self.finished_code.emit(proc.returncode)
 
 
-class SchedulePage(QWidget):
-    """Master-Detail 24H schedule editor and runner."""
+class MonitorPage(QWidget):
+    """Master-Detail pure log monitor list and inline editor."""
 
     def __init__(self, main_win: "MainWindow") -> None:
         super().__init__(main_win)
-        self.setObjectName("SchedulePage")
+        self.setObjectName("MonitorPage")
         self.main_win = main_win
-        self.current_selection: tuple[str, str] | None = None
-        self.runner: RunnerThread | None = None
+        self.current_tid: str | None = None
+        self.runner: InspectThread | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -256,54 +171,40 @@ class SchedulePage(QWidget):
 
         # Header + action bar
         header = QHBoxLayout()
-        title_box = QVBoxLayout()
-        title_box.addWidget(SubtitleLabel("24 小時制排程總表", self))
-        title_box.addWidget(CaptionLabel("同時段由上往下依序接力執行，確保前景視窗不互搶", self))
-        header.addLayout(title_box)
+        tbox = QVBoxLayout()
+        tbox.addWidget(SubtitleLabel("日誌監控清單", self))
+        tbox.addWidget(CaptionLabel("不介入遊戲啟動，僅讀取各腳本今日 Log 並彙整推送戰報至 Discord", self))
+        header.addLayout(tbox)
         header.addStretch(1)
 
-        self.btn_dry = PushButton(FIF.CHECKBOX, "檢查路徑", self)
-        self.btn_inspect = PrimaryPushButton(FIF.SEARCH, "巡檢今日日誌", self)
-        self.btn_rerun = PushButton(FIF.PLAY, "原排程重跑", self)
-        self.btn_run_slot = PushButton(FIF.PLAY_SOLID, "接力執行時段", self)
-        self.btn_sync = PushButton(FIF.SYNC, "同步巡檢排程", self)
-        header.addWidget(self.btn_dry)
+        self.btn_pull_time = PushButton(FIF.DATE_TIME, "抓取系統排程時間", self)
+        self.btn_inspect = PrimaryPushButton(FIF.SEARCH, "立即巡檢並發送戰報", self)
+        self.btn_sync = PushButton(FIF.SYNC, "設定每日巡檢時間", self)
+        header.addWidget(self.btn_pull_time)
         header.addWidget(self.btn_inspect)
-        header.addWidget(self.btn_rerun)
-        header.addWidget(self.btn_run_slot)
         header.addWidget(self.btn_sync)
         root.addLayout(header)
 
-        # Master-Detail split
         split = QHBoxLayout()
         split.setSpacing(12)
 
-        # Left: table + list controls
+        # Left: clean monitor table
         left_card = CardWidget(self)
         left_lay = QVBoxLayout(left_card)
         left_lay.setContentsMargins(12, 12, 12, 12)
         left_lay.setSpacing(8)
 
         bar = QHBoxLayout()
-        self.btn_up = ToolButton(FIF.UP, self)
-        self.btn_up.setToolTip("上移")
-        self.btn_down = ToolButton(FIF.DOWN, self)
-        self.btn_down.setToolTip("下移")
-        self.btn_add = PushButton(FIF.ADD, "新增腳本", self)
-        self.btn_dup = PushButton(FIF.COPY, "加排他時", self)
-        self.btn_del = PushButton(FIF.DELETE, "移除", self)
-        bar.addWidget(self.btn_up)
-        bar.addWidget(self.btn_down)
-        bar.addSpacing(6)
+        self.btn_add = PushButton(FIF.ADD, "新增監控 (選資料夾)", self)
+        self.btn_del = PushButton(FIF.DELETE, "移除選中", self)
         bar.addWidget(self.btn_add)
-        bar.addWidget(self.btn_dup)
         bar.addStretch(1)
         bar.addWidget(self.btn_del)
         left_lay.addLayout(bar)
 
         self.table = TableWidget(self)
         self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(["24H 時間", "棒次", "狀態", "遊戲 / 工具", "超時 / 重試"])
+        self.table.setHorizontalHeaderLabels(["參考時間", "狀態", "名稱", "日誌解析器", "Log 路徑"])
         self.table.verticalHeader().hide()
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -312,87 +213,59 @@ class SchedulePage(QWidget):
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        hh.setSectionResizeMode(4, QHeaderView.Stretch)
         left_lay.addWidget(self.table)
         split.addWidget(left_card, 3)
 
-        # Right: inline detail editor
+        # Right: ultra-simple 5-field editor
         right_card = CardWidget(self)
         right_lay = QVBoxLayout(right_card)
         right_lay.setContentsMargins(16, 14, 16, 14)
         right_lay.setSpacing(10)
 
-        right_lay.addWidget(StrongBodyLabel("選中項目設定", self))
+        right_lay.addWidget(StrongBodyLabel("監控項目設定", self))
 
-        scroll = ScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setStyleSheet("QScrollArea{background: transparent; border: none;}")
-        form_host = QWidget()
-        form_host.setStyleSheet("background: transparent;")
-        form = QFormLayout(form_host)
-        form.setContentsMargins(0, 4, 4, 4)
-        form.setSpacing(8)
+        form = QFormLayout()
+        form.setContentsMargins(0, 4, 0, 4)
+        form.setSpacing(10)
 
         self.sw_enabled = SwitchButton(self)
         self.ed_time = LineEdit(self)
-        self.ed_time.setPlaceholderText("HH:MM 例如 05:05")
+        self.ed_time.setPlaceholderText("24H 例如 06:05")
         self.ed_name = LineEdit(self)
-        self.ed_exe = LineEdit(self)
-        self.btn_browse_exe = PushButton(FIF.FOLDER, "瀏覽", self)
-        exe_row = QHBoxLayout()
-        exe_row.addWidget(self.ed_exe)
-        exe_row.addWidget(self.btn_browse_exe)
-
-        self.ed_args = LineEdit(self)
-        self.ed_cwd = LineEdit(self)
-        self.cb_wait = ComboBox(self)
-        self.cb_wait.addItems(["process_exit", "watch_process", "log_sentinel"])
         self.cb_adapter = ComboBox(self)
         self.cb_adapter.addItems(["generic", "ok_script", "march7th", "maa"])
-        self.sp_timeout = SpinBox(self)
-        self.sp_timeout.setRange(1, 240)
-        self.sp_retries = SpinBox(self)
-        self.sp_retries.setRange(0, 5)
-        self.ed_cleanup = LineEdit(self)
-        self.ed_win_task = LineEdit(self)
-        self.ed_win_task.setPlaceholderText("選填：該工具原本的 Windows 排程名稱")
         self.ed_log = LineEdit(self)
-        self.lbl_success_kws = BodyLabel("成功關鍵字", self)
-        self.ed_success_kws = LineEdit(self)
-        self.ed_success_kws.setPlaceholderText("逗號分隔，例如: 任務完成, Finished")
-        self.lbl_error_kws = BodyLabel("錯誤關鍵字", self)
-        self.ed_error_kws = LineEdit(self)
-        self.ed_error_kws.setPlaceholderText("逗號分隔，預設: ERROR, CRITICAL, Exception")
+        self.btn_browse_log = PushButton(FIF.FOLDER, "瀏覽", self)
+        log_row = QHBoxLayout()
+        log_row.addWidget(self.ed_log)
+        log_row.addWidget(self.btn_browse_log)
 
-        form.addRow(BodyLabel("啟用", self), self.sw_enabled)
-        form.addRow(BodyLabel("時段 (24H)", self), self.ed_time)
+        self.lbl_succ = BodyLabel("成功關鍵字", self)
+        self.ed_succ = LineEdit(self)
+        self.ed_succ.setPlaceholderText("逗號分隔，例如: 任務完成, Finished")
+        self.lbl_err = BodyLabel("錯誤關鍵字", self)
+        self.ed_err = LineEdit(self)
+        self.ed_err.setPlaceholderText("逗號分隔，預設: ERROR, CRITICAL, Exception")
+
+        form.addRow(BodyLabel("啟用監控", self), self.sw_enabled)
+        form.addRow(BodyLabel("排程時間 (24H)", self), self.ed_time)
         form.addRow(BodyLabel("顯示名稱", self), self.ed_name)
-        form.addRow(BodyLabel("執行檔", self), exe_row)
-        form.addRow(BodyLabel("啟動參數", self), self.ed_args)
-        form.addRow(BodyLabel("工作目錄", self), self.ed_cwd)
-        form.addRow(BodyLabel("結束偵測", self), self.cb_wait)
-        form.addRow(BodyLabel("日誌解析", self), self.cb_adapter)
-        form.addRow(self.lbl_success_kws, self.ed_success_kws)
-        form.addRow(self.lbl_error_kws, self.ed_error_kws)
-        form.addRow(BodyLabel("超時 (分)", self), self.sp_timeout)
-        form.addRow(BodyLabel("失敗重試", self), self.sp_retries)
-        form.addRow(BodyLabel("清理進程", self), self.ed_cleanup)
-        form.addRow(BodyLabel("原排程名稱", self), self.ed_win_task)
-        form.addRow(BodyLabel("Log 路徑", self), self.ed_log)
+        form.addRow(BodyLabel("日誌解析器", self), self.cb_adapter)
+        form.addRow(self.lbl_succ, self.ed_succ)
+        form.addRow(self.lbl_err, self.ed_err)
+        form.addRow(BodyLabel("Log 路徑", self), log_row)
 
-        self.cb_adapter.currentTextChanged.connect(self._toggle_generic_fields)
-        self._toggle_generic_fields(self.cb_adapter.currentText())
+        right_lay.addLayout(form)
+        right_lay.addStretch(1)
 
-        scroll.setWidget(form_host)
-        right_lay.addWidget(scroll, 1)
-
-        self.btn_save_item = PrimaryPushButton(FIF.SAVE, "套用修改", self)
-        right_lay.addWidget(self.btn_save_item)
+        self.btn_save = PrimaryPushButton(FIF.SAVE, "套用修改", self)
+        right_lay.addWidget(self.btn_save)
         split.addWidget(right_card, 2)
         root.addLayout(split, 1)
 
-        # Bottom compact console
+        # Bottom console
         console_card = CardWidget(self)
         c_lay = QVBoxLayout(console_card)
         c_lay.setContentsMargins(12, 8, 12, 8)
@@ -405,127 +278,86 @@ class SchedulePage(QWidget):
         c_lay.addWidget(self.txt_console)
         root.addWidget(console_card)
 
-        # Wire events
         self.table.itemSelectionChanged.connect(self._on_select)
-        self.btn_up.clicked.connect(lambda: self._move(-1))
-        self.btn_down.clicked.connect(lambda: self._move(1))
-        self.btn_add.clicked.connect(self._add_new_task)
-        self.btn_dup.clicked.connect(self._duplicate_slot)
+        self.cb_adapter.currentTextChanged.connect(self._toggle_generic)
+        self.btn_add.clicked.connect(self._add_monitor)
         self.btn_del.clicked.connect(self._remove_selected)
-        self.btn_browse_exe.clicked.connect(self._browse_exe)
-        self.btn_save_item.clicked.connect(self._apply_editor)
-        self.btn_dry.clicked.connect(self._dry_run)
-        self.btn_inspect.clicked.connect(self._inspect_today)
-        self.btn_rerun.clicked.connect(self._rerun_selected)
-        self.btn_run_slot.clicked.connect(self._run_slot)
-        self.btn_sync.clicked.connect(self._sync_schedules)
+        self.btn_browse_log.clicked.connect(self._browse_log)
+        self.btn_save.clicked.connect(self._apply_editor)
+        self.btn_pull_time.clicked.connect(self._pull_windows_times)
+        self.btn_inspect.clicked.connect(self._run_inspect)
+        self.btn_sync.clicked.connect(self._sync_inspect_schedule)
 
+        self._toggle_generic(self.cb_adapter.currentText())
         self.refresh_table()
 
-    def _sorted_profiles(self) -> list[tuple[str, str]]:
-        schedules = self.main_win.cfg.setdefault("schedules", {})
-        profiles = self.main_win.cfg.setdefault("profiles", {})
-        items = [(schedules.get(p, "99:99"), p) for p in profiles]
-        items.sort(key=lambda x: x[0])
-        return items
+    def _toggle_generic(self, adapter_name: str) -> None:
+        is_gen = adapter_name == "generic"
+        self.lbl_succ.setVisible(is_gen)
+        self.ed_succ.setVisible(is_gen)
+        self.lbl_err.setVisible(is_gen)
+        self.ed_err.setVisible(is_gen)
 
-    def refresh_table(self, select_key: tuple[str, str] | None = None) -> None:
-        self._row_keys: list[tuple[str, str]] = []
-        profiles = self.main_win.cfg.get("profiles", {})
+    def refresh_table(self, select_tid: str | None = None) -> None:
         tasks = self.main_win.cfg.get("tasks", {})
+        sorted_items = sorted(tasks.items(), key=lambda kv: kv[1].get("schedule_time", "99:99"))
+        self._row_ids = [tid for tid, _ in sorted_items]
 
-        rows = []
-        for st, prof in self._sorted_profiles():
-            for idx, tid in enumerate(profiles.get(prof, []), 1):
-                t = tasks.get(tid)
-                if t:
-                    rows.append((st, idx, prof, tid, t))
-
-        self.table.setRowCount(len(rows))
-        target_row = 0 if rows else -1
-        for r_idx, (st, order_idx, prof, tid, t) in enumerate(rows):
-            self._row_keys.append((prof, tid))
-            if select_key == (prof, tid):
+        self.table.setRowCount(len(sorted_items))
+        target_row = 0 if sorted_items else -1
+        for r_idx, (tid, t) in enumerate(sorted_items):
+            if tid == select_tid:
                 target_row = r_idx
-            status_txt = "啟用" if t.get("enabled", True) else "停用"
-            t_min = int(t.get("timeout_sec", 1800) / 60)
-            retries = t.get("max_retries", 0)
-            vals = [st, str(order_idx), status_txt, t.get("display_name", tid), f"{t_min}m / {retries}次"]
+            vals = [
+                t.get("schedule_time", "--:--"),
+                "啟用" if t.get("enabled", True) else "停用",
+                t.get("display_name", tid),
+                t.get("adapter", "generic"),
+                t.get("log_glob", ""),
+            ]
             for c_idx, v in enumerate(vals):
                 item = QTableWidgetItem(v)
-                if c_idx in (0, 1, 2, 4):
+                if c_idx in (0, 1, 3):
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(r_idx, c_idx, item)
 
         if target_row >= 0:
             self.table.selectRow(target_row)
 
-    def _toggle_generic_fields(self, adapter_name: str) -> None:
-        is_generic = adapter_name == "generic"
-        self.lbl_success_kws.setVisible(is_generic)
-        self.ed_success_kws.setVisible(is_generic)
-        self.lbl_error_kws.setVisible(is_generic)
-        self.ed_error_kws.setVisible(is_generic)
-
     def _on_select(self) -> None:
         row = self.table.currentRow()
-        if row < 0 or row >= len(self._row_keys):
-            self.current_selection = None
+        if row < 0 or row >= len(self._row_ids):
+            self.current_tid = None
             return
-        prof, tid = self._row_keys[row]
-        self.current_selection = (prof, tid)
+        tid = self._row_ids[row]
+        self.current_tid = tid
         t = self.main_win.cfg["tasks"][tid]
-        cmd = t.get("cmd", [])
-
         self.sw_enabled.setChecked(t.get("enabled", True))
-        self.ed_time.setText(self.main_win.cfg["schedules"].get(prof, "05:05"))
+        self.ed_time.setText(t.get("schedule_time", "08:00"))
         self.ed_name.setText(t.get("display_name", tid))
-        self.ed_exe.setText(cmd[0] if cmd else "")
-        self.ed_args.setText(" ".join(cmd[1:]) if len(cmd) > 1 else "")
-        self.ed_cwd.setText(t.get("cwd", ""))
-        self.cb_wait.setCurrentText(t.get("wait_mode", "process_exit"))
         self.cb_adapter.setCurrentText(t.get("adapter", "generic"))
-        self.ed_success_kws.setText(", ".join(t.get("success_keywords", [])))
-        self.ed_error_kws.setText(", ".join(t.get("error_keywords", [])))
-        self._toggle_generic_fields(self.cb_adapter.currentText())
-        self.sp_timeout.setValue(max(1, int(t.get("timeout_sec", 1800) / 60)))
-        self.sp_retries.setValue(int(t.get("max_retries", 0)))
-        self.ed_cleanup.setText(", ".join(t.get("cleanup_processes", [])))
-        self.ed_win_task.setText(t.get("windows_task_name", ""))
+        self.ed_succ.setText(", ".join(t.get("success_keywords", [])))
+        self.ed_err.setText(", ".join(t.get("error_keywords", [])))
         self.ed_log.setText(t.get("log_glob", ""))
+        self._toggle_generic(self.cb_adapter.currentText())
 
-    def _browse_exe(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "選擇腳本執行檔", "", "Executable (*.exe);;All Files (*)")
+    def _browse_log(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "選擇 Log 檔案", "", "Log Files (*.log *.txt);;All Files (*)")
         if path:
-            p = Path(path)
-            self.ed_exe.setText(str(p))
-            if not self.ed_cwd.text().strip():
-                self.ed_cwd.setText(str(p.parent))
+            self.ed_log.setText(path)
 
     def _apply_editor(self) -> None:
-        if not self.current_selection:
+        if not self.current_tid:
             return
-        prof, tid = self.current_selection
-        exe = self.ed_exe.text().strip()
-        if not exe:
-            InfoBar.warning("欄位不完整", "執行檔路徑不可為空。", parent=self, position=InfoBarPosition.TOP)
-            return
-
-        t = self.main_win.cfg["tasks"][tid]
-        args = [a for a in self.ed_args.text().strip().split() if a]
+        t = self.main_win.cfg["tasks"][self.current_tid]
         t["enabled"] = self.sw_enabled.isChecked()
-        t["display_name"] = self.ed_name.text().strip() or tid
-        t["cmd"] = [exe, *args]
-        t["cwd"] = self.ed_cwd.text().strip()
-        t["wait_mode"] = self.cb_wait.currentText()
+        t["schedule_time"] = self.ed_time.text().strip() or "08:00"
+        t["display_name"] = self.ed_name.text().strip() or self.current_tid
         t["adapter"] = self.cb_adapter.currentText()
-        t["timeout_sec"] = self.sp_timeout.value() * 60
-        t["max_retries"] = self.sp_retries.value()
-        t["cleanup_processes"] = [c.strip() for c in self.ed_cleanup.text().split(",") if c.strip()]
-        t["windows_task_name"] = self.ed_win_task.text().strip()
         t["log_glob"] = self.ed_log.text().strip()
-        succ = [k.strip() for k in self.ed_success_kws.text().split(",") if k.strip()]
-        errs = [k.strip() for k in self.ed_error_kws.text().split(",") if k.strip()]
+
+        succ = [k.strip() for k in self.ed_succ.text().split(",") if k.strip()]
+        errs = [k.strip() for k in self.ed_err.text().split(",") if k.strip()]
         if succ:
             t["success_keywords"] = succ
         else:
@@ -535,150 +367,126 @@ class SchedulePage(QWidget):
         else:
             t.pop("error_keywords", None)
 
-        new_time = self.ed_time.text().strip()
-        if new_time:
-            self.main_win.cfg["schedules"][prof] = new_time
-
         self.main_win.save_cfg()
-        self.refresh_table((prof, tid))
-        InfoBar.success("已儲存", f"已更新「{t['display_name']}」設定", parent=self, position=InfoBarPosition.TOP)
+        self.refresh_table(self.current_tid)
+        InfoBar.success("已儲存", f"已更新「{t['display_name']}」監控設定。", parent=self, position=InfoBarPosition.TOP)
 
-    def _move(self, delta: int) -> None:
-        if not self.current_selection:
+    def _add_monitor(self) -> None:
+        folder = QFileDialog.getExistingDirectory(self, "選擇腳本所在資料夾 (自動識別 Log 路徑)")
+        if not folder:
             return
-        prof, tid = self.current_selection
-        order = self.main_win.cfg["profiles"][prof]
-        i = order.index(tid)
-        j = i + delta
-        if 0 <= j < len(order):
-            order[i], order[j] = order[j], order[i]
-            self.main_win.save_cfg()
-            self.refresh_table((prof, tid))
-
-    def _add_new_task(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "選擇要加入的新腳本 (.exe)", "", "Executable (*.exe);;All Files (*)")
-        if not path:
-            return
-        p = Path(path)
-        base_id, detected = detect_task_template(p)
+        p = Path(folder)
+        base_id, detected = detect_monitor_template(p)
         tid = base_id
         idx = 2
         while tid in self.main_win.cfg["tasks"]:
             tid = f"{base_id}_{idx}"
             idx += 1
-
         self.main_win.cfg["tasks"][tid] = detected
-        prof = self.current_selection[0] if self.current_selection else "morning"
-        self.main_win.cfg["profiles"].setdefault(prof, []).append(tid)
         self.main_win.save_cfg()
-        self.refresh_table((prof, tid))
-        InfoBar.success(
-            "已自動偵測並加入",
-            f"已識別「{detected['display_name']}」({detected['adapter']})，參數與 Log 路徑已自動帶入。",
-            duration=4000,
-            parent=self,
-            position=InfoBarPosition.TOP,
-        )
-
-    def _duplicate_slot(self) -> None:
-        if not self.current_selection:
-            return
-        _, tid = self.current_selection
-        from PyQt5.QtWidgets import QInputDialog
-
-        time_str, ok = QInputDialog.getText(self, "加排另一時段", "輸入 24H 時間 (例如 16:00 或 22:00)：", text="16:00")
-        if not ok or not time_str.strip():
-            return
-        time_str = time_str.strip()
-        schedules = self.main_win.cfg.setdefault("schedules", {})
-        profiles = self.main_win.cfg.setdefault("profiles", {})
-        target_prof = next((p for p, t in schedules.items() if t == time_str), None)
-        if not target_prof:
-            target_prof = f"slot_{time_str.replace(':', '')}"
-            schedules[target_prof] = time_str
-            profiles[target_prof] = []
-        if tid not in profiles[target_prof]:
-            profiles[target_prof].append(tid)
-        self.main_win.save_cfg()
-        self.refresh_table((target_prof, tid))
-        InfoBar.success("已加排", f"已排入 {time_str} 時段", parent=self, position=InfoBarPosition.TOP)
+        self.refresh_table(tid)
+        InfoBar.success("已加入監控", f"已識別「{detected['display_name']}」({detected['adapter']})。", parent=self, position=InfoBarPosition.TOP)
 
     def _remove_selected(self) -> None:
-        if not self.current_selection:
+        if not self.current_tid:
             return
-        prof, tid = self.current_selection
-        order = self.main_win.cfg["profiles"].get(prof, [])
-        if tid in order:
-            order.remove(tid)
+        self.main_win.cfg["tasks"].pop(self.current_tid, None)
         self.main_win.save_cfg()
         self.refresh_table()
 
-    def _dry_run(self) -> None:
-        prof = self.current_selection[0] if self.current_selection else "morning"
-        self._start_runner(["--profile", prof, "--dry-run"])
-
-    def _inspect_today(self) -> None:
-        prof = self.current_selection[0] if self.current_selection else "morning"
-        self._start_runner(["--profile", prof, "--inspect"])
-
-    def _rerun_selected(self) -> None:
-        if not self.current_selection:
+    def _pull_windows_times(self) -> None:
+        """Auto-detect each script's trigger time from Windows Task Scheduler."""
+        ps_cmd = (
+            "Get-ScheduledTask | Where-Object {$_.TaskPath -notmatch '\\\\Microsoft\\\\'} | "
+            "ForEach-Object { "
+            "$tr = @($_.Triggers | ForEach-Object { $_.StartBoundary }) -join ','; "
+            "$act = @($_.Actions | ForEach-Object { \"$($_.Execute) $($_.Arguments)\" }) -join ';'; "
+            "[PSCustomObject]@{ TaskName=$_.TaskName; Triggers=$tr; Action=$act } "
+            "} | ConvertTo-Json -Depth 3"
+        )
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            InfoBar.error("讀取失敗", "無法讀取 Windows 工作排程器。", parent=self, position=InfoBarPosition.TOP)
             return
-        self._start_runner(["--rerun", self.current_selection[1]])
 
-    def _run_slot(self) -> None:
-        prof = self.current_selection[0] if self.current_selection else "morning"
-        self._start_runner(["--profile", prof])
+        win_tasks = json.loads(res.stdout)
+        if isinstance(win_tasks, dict):
+            win_tasks = [win_tasks]
 
-    def _start_runner(self, args: list[str]) -> None:
+        updated = 0
+        for tid, t in self.main_win.cfg["tasks"].items():
+            log_glob = t.get("log_glob", "")
+            hint = Path(log_glob).parent.parent.name.lower() if log_glob else tid.lower()
+            for wt in win_tasks:
+                act = (wt.get("Action") or "").lower()
+                if hint and hint in act:
+                    times = re.findall(r"T(\d{2}:\d{2}):\d{2}", wt.get("Triggers") or "")
+                    if times:
+                        t["schedule_time"] = times[0]
+                        updated += 1
+                    break
+
+        self.main_win.save_cfg()
+        self.refresh_table(self.current_tid)
+        InfoBar.success("時間已更新", f"已從系統排程抓回 {updated} 個腳本的自動啟動時間。", parent=self, position=InfoBarPosition.TOP)
+
+    def _run_inspect(self) -> None:
         if self.runner and self.runner.isRunning():
-            InfoBar.warning("執行中", "已有任務正在運行，請稍候。", parent=self, position=InfoBarPosition.TOP)
             return
         self.txt_console.clear()
-        self.lbl_status.setText(f"執行中：{' '.join(args)}")
-        self.runner = RunnerThread(args)
+        self.lbl_status.setText("巡檢今日日誌中...")
+        self.runner = InspectThread([])
         self.runner.line_ready.connect(self.txt_console.appendPlainText)
-        self.runner.finished_code.connect(self._on_runner_done)
+        self.runner.finished_code.connect(self._on_done)
         self.runner.start()
 
-    def _on_runner_done(self, rc: int) -> None:
-        self.lbl_status.setText(f"執行結束 (Exit Code = {rc})")
+    def _on_done(self, rc: int) -> None:
+        self.lbl_status.setText(f"巡檢完成 (Exit Code = {rc})")
         self.main_win.history_page.reload_report()
 
-    def _sync_schedules(self) -> None:
-        from PyQt5.QtWidgets import QInputDialog
-
+    def _sync_inspect_schedule(self) -> None:
+        cur = self.main_win.cfg.get("inspect_time", "09:00")
         inspect_time, ok = QInputDialog.getText(
             self,
             "設定每日日誌巡檢時間",
-            "各腳本維持原排程執行，請問每天幾點掃描今日日誌並發送 Discord 戰報？(24H HH:MM)",
-            text="09:00",
+            "請問每天幾點掃描今日日誌並發送 Discord 戰報？(24H HH:MM)",
+            text=cur,
         )
         if not ok or not inspect_time.strip():
             return
+
+        inspect_time = inspect_time.strip()
+        self.main_win.cfg["inspect_time"] = inspect_time
+        self.main_win.save_cfg()
 
         py = sys.executable.replace("python.exe", "pythonw.exe")
         if not Path(py).is_file():
             py = sys.executable
         script = str(BASE_DIR / "orchestrator.py")
-        args = f'"{script}" --profile morning --inspect'
+        args = f'"{script}"'
 
         ps_cmd = (
-            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest; "
-            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1); "
+            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; "
+            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
             f'$act = New-ScheduledTaskAction -Execute "{py}" -Argument \'{args}\' -WorkingDirectory "{BASE_DIR}"; '
-            f'$trg = New-ScheduledTaskTrigger -Daily -At "{inspect_time.strip()}"; '
+            f'$trg = New-ScheduledTaskTrigger -Daily -At "{inspect_time}"; '
             'Register-ScheduledTask -TaskName "GachaOrchestrator_Inspect" -Action $act -Trigger $trg -Principal $principal -Settings $settings -Force | Out-Null'
         )
         res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd], capture_output=True, text=True)
         if res.returncode == 0:
-            InfoBar.success("巡檢排程已建立", f"每日 {inspect_time.strip()} 自動巡檢今日日誌並發送戰報（含開機補跑）", duration=5000, parent=self, position=InfoBarPosition.TOP)
+            InfoBar.success("巡檢排程已建立", f"每日 {inspect_time} 自動巡檢今日日誌並發送 Discord 戰報（不需管理員權限）", duration=5000, parent=self, position=InfoBarPosition.TOP)
         else:
-            InfoBar.error("權限不足", "請對桌面捷徑按右鍵「以系統管理員身分執行」後再同步排程。", duration=6000, parent=self, position=InfoBarPosition.TOP)
+            InfoBar.error("設定失敗", res.stderr or res.stdout, duration=6000, parent=self, position=InfoBarPosition.TOP)
 
 
 class HistoryPage(QWidget):
-    """Execution history, failure screenshot preview, and 1-click diagnostic bundle export."""
+    """Latest inspection report and 1-click diagnostic bundle export."""
 
     def __init__(self, main_win: "MainWindow") -> None:
         super().__init__(main_win)
@@ -693,7 +501,7 @@ class HistoryPage(QWidget):
 
         top = QHBoxLayout()
         tbox = QVBoxLayout()
-        tbox.addWidget(SubtitleLabel("執行紀錄與診斷匯出", self))
+        tbox.addWidget(SubtitleLabel("巡檢紀錄與診斷匯出", self))
         tbox.addWidget(CaptionLabel("出問題時可直接匯出診斷包（自動排除 Webhook 密鑰），傳給開發者排查", self))
         top.addLayout(tbox)
         top.addStretch(1)
@@ -703,23 +511,12 @@ class HistoryPage(QWidget):
         top.addWidget(self.btn_export)
         root.addLayout(top)
 
-        self.lbl_summary = StrongBodyLabel("尚無執行紀錄", self)
+        self.lbl_summary = StrongBodyLabel("尚無巡檢紀錄", self)
         root.addWidget(self.lbl_summary)
 
-        split = QHBoxLayout()
         self.txt_report = PlainTextEdit(self)
         self.txt_report.setReadOnly(True)
-        split.addWidget(self.txt_report, 3)
-
-        shot_card = CardWidget(self)
-        slay = QVBoxLayout(shot_card)
-        slay.addWidget(StrongBodyLabel("最近失敗現場截圖", self))
-        self.lbl_shot = CaptionLabel("目前沒有失敗截圖", self)
-        self.lbl_shot.setAlignment(Qt.AlignCenter)
-        self.lbl_shot.setMinimumWidth(300)
-        slay.addWidget(self.lbl_shot, 1)
-        split.addWidget(shot_card, 2)
-        root.addLayout(split, 1)
+        root.addWidget(self.txt_report, 1)
 
         self.btn_refresh.clicked.connect(self.reload_report)
         self.btn_export.clicked.connect(self._export_bundle)
@@ -727,31 +524,21 @@ class HistoryPage(QWidget):
     def reload_report(self) -> None:
         report_file = REPORTS_DIR / "daily_report.json"
         if not report_file.is_file():
-            self.lbl_summary.setText("尚未執行過一條龍排程")
+            self.lbl_summary.setText("尚未執行過日誌巡檢")
             self.txt_report.setPlainText("")
             return
         data = json.loads(report_file.read_text(encoding="utf-8"))
         self.lbl_summary.setText(
-            f"上次時段：{data.get('profile')}｜{data.get('started_at_short')} ～ {data.get('finished_at_short')}｜"
-            f"成功 {data.get('ok_count')}/{len(data.get('results', []))}"
+            f"上次巡檢：{data.get('started_at_short')}｜正常完成 {data.get('ok_count')}/{len(data.get('results', []))}"
         )
         lines = []
-        latest_shot = None
         for r in data.get("results", []):
-            lines.append(f"[{r['status']}] {r['name']} ({r.get('duration_sec', 0)}s, attempts={r.get('attempts', 1)})")
+            lines.append(f"[{r['status']}] {r['name']}")
             if r.get("last_stage"):
                 lines.append(f"  最後階段: {r['last_stage']}")
             for e in r.get("errors", []):
                 lines.append(f"  錯誤: {e}")
-            if r.get("screenshot") and Path(r["screenshot"]).is_file():
-                latest_shot = r["screenshot"]
         self.txt_report.setPlainText("\n".join(lines))
-
-        if latest_shot:
-            pix = QPixmap(latest_shot).scaled(380, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self.lbl_shot.setPixmap(pix)
-        else:
-            self.lbl_shot.setText("最近一次執行無失敗截圖")
 
     def _export_bundle(self) -> None:
         zip_path = export_diagnostic_bundle()
@@ -760,7 +547,7 @@ class HistoryPage(QWidget):
 
 
 class SettingsPage(QWidget):
-    """Discord Webhook and general settings."""
+    """Discord Webhook and auto-update settings."""
 
     def __init__(self, main_win: "MainWindow") -> None:
         super().__init__(main_win)
@@ -773,7 +560,7 @@ class SettingsPage(QWidget):
         root.setContentsMargins(20, 16, 20, 16)
         root.setSpacing(14)
 
-        root.addWidget(SubtitleLabel("通知與系統設定", self))
+        root.addWidget(SubtitleLabel("通知與更新設定", self))
 
         card = CardWidget(self)
         clay = QVBoxLayout(card)
@@ -863,18 +650,17 @@ class MainWindow(FluentWindow):
         ensure_local_files()
         load_env(ENV_PATH)
         self.cfg = json.loads(TASKS_PATH.read_text(encoding="utf-8"))
-        self.cfg.setdefault("schedules", {"morning": "05:05", "afternoon": "16:00"})
 
         self.setWindowTitle("GachaOrchestrator")
-        self.resize(1060, 680)
+        self.resize(1020, 650)
 
-        self.schedule_page = SchedulePage(self)
+        self.monitor_page = MonitorPage(self)
         self.history_page = HistoryPage(self)
         self.settings_page = SettingsPage(self)
 
-        self.addSubInterface(self.schedule_page, FIF.CALENDAR, "排程總表")
-        self.addSubInterface(self.history_page, FIF.HISTORY, "執行紀錄與匯出")
-        self.addSubInterface(self.settings_page, FIF.SETTING, "通知設定", position=NavigationItemPosition.BOTTOM)
+        self.addSubInterface(self.monitor_page, FIF.CALENDAR, "日誌監控")
+        self.addSubInterface(self.history_page, FIF.HISTORY, "巡檢紀錄與匯出")
+        self.addSubInterface(self.settings_page, FIF.SETTING, "通知與更新", position=NavigationItemPosition.BOTTOM)
 
     def save_cfg(self) -> None:
         TASKS_PATH.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding="utf-8")
