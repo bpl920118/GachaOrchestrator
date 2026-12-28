@@ -1,4 +1,4 @@
-"""Generic log adapter: works with any script via configurable keywords."""
+"""Generic log adapter: works with any script via configurable keywords and byte-offset slicing."""
 
 from __future__ import annotations
 
@@ -22,13 +22,18 @@ def find_latest_log(log_glob: str, since_ts: float) -> Optional[Path]:
     return newest
 
 
-def read_tail_lines(path: Path, max_bytes: int = 262144) -> List[str]:
-    """Read the tail of a log file safely with UTF-8 / GBK fallback."""
+def read_tail_lines(path: Path, max_bytes: int = 262144, offset: int = 0) -> List[str]:
+    """Read lines from a log file, starting at byte offset if valid (or last max_bytes)."""
     size = path.stat().st_size
     with open(path, "rb") as f:
-        if size > max_bytes:
+        if offset > 0:
+            if size >= offset:
+                f.seek(offset)
+            # If file rotated (size < offset), read from 0
+        elif size > max_bytes:
             f.seek(size - max_bytes)
         raw = f.read()
+
     for enc in ("utf-8", "gb18030", "cp950"):
         try:
             return raw.decode(enc).splitlines()
@@ -37,7 +42,7 @@ def read_tail_lines(path: Path, max_bytes: int = 262144) -> List[str]:
     return raw.decode("utf-8", errors="ignore").splitlines()
 
 
-def parse_generic_log(task: dict, since_ts: float) -> dict:
+def parse_generic_log(task: dict, since_ts: float, offset: int = 0) -> dict:
     """Extract success sentinel, last stage, and recent error lines."""
     log_path = find_latest_log(task.get("log_glob", ""), since_ts)
     if not log_path:
@@ -49,7 +54,7 @@ def parse_generic_log(task: dict, since_ts: float) -> dict:
             "tail_lines": [],
         }
 
-    lines = read_tail_lines(log_path)
+    lines = read_tail_lines(log_path, offset=offset)
     success_kws = task.get("success_keywords", [])
     error_kws = task.get("error_keywords", ["ERROR", "CRITICAL", "Exception", "Traceback"])
     stage_kws = task.get("stage_keywords", [])

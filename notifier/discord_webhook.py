@@ -38,7 +38,7 @@ def build_discord_payload(report: dict) -> tuple[dict, List[Path]]:
     """Build Discord Webhook JSON payload and list of screenshot files to attach."""
     results = report.get("results", [])
     has_failure = any(r["status"] in ("TIMEOUT", "FAILED") for r in results)
-    has_warn = any(r["status"] in ("WARN_ERRORS", "HEALED") for r in results)
+    has_warn = any(r["status"] in ("WARN_ERRORS", "HEALED", "INCOMPLETE", "MISSING_LOG") for r in results)
 
     color = 0xE74C3C if has_failure else (0xF39C12 if has_warn else 0x2ECC71)
     title = (

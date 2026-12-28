@@ -61,7 +61,7 @@ def ensure_local_files() -> None:
 
 
 def detect_monitor_template(folder: Path) -> tuple[str, dict]:
-    """Auto-detect a gacha script's log path and adapter from its folder."""
+    """Auto-detect a gacha script's log path, adapter, and cleanup processes from its folder."""
     name_low = folder.name.lower()
 
     if (folder / "userdata" / "logs").is_dir() or "march7th" in name_low:
@@ -71,6 +71,10 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "display_name": "March7th",
             "adapter": "march7th",
             "log_glob": str(folder / "userdata" / "logs" / "20*.log"),
+            "windows_task_name": "March7thAssistantAutostart",
+            "watch_processes": ["March7th Assistant.exe", "m7a.exe", "StarRail.exe"],
+            "cleanup_processes": ["StarRail.exe", "March7th Assistant.exe", "m7a.exe"],
+            "rerun_timeout_sec": 1800,
         }
 
     if (folder / "debug" / "asst.log").is_file() or name_low == "maa":
@@ -80,6 +84,10 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "display_name": "MAA",
             "adapter": "maa",
             "log_glob": str(folder / "debug" / "asst.log"),
+            "windows_task_name": "",
+            "watch_processes": ["MAA.exe"],
+            "cleanup_processes": ["MAA.exe"],
+            "rerun_timeout_sec": 1800,
         }
 
     if "maaend" in name_low:
@@ -89,6 +97,10 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "display_name": "MaaEnd",
             "adapter": "maa",
             "log_glob": str(folder / "debug" / "*.log"),
+            "windows_task_name": "MXU-MaaEnd",
+            "watch_processes": ["MaaEnd.exe", "Endfield.exe"],
+            "cleanup_processes": ["MaaEnd.exe", "Endfield.exe"],
+            "rerun_timeout_sec": 1800,
         }
 
     if "yes-bd2" in name_low:
@@ -98,16 +110,25 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "display_name": "yes-bd2",
             "adapter": "ok_script",
             "log_glob": str(folder / "logs" / "app.*.txt"),
+            "windows_task_name": "",
+            "watch_processes": ["pythonw.exe", "BrownDust II.exe"],
+            "cleanup_processes": ["BrownDust II.exe"],
+            "rerun_timeout_sec": 1800,
         }
 
     if (folder / "data" / "apps").is_dir() or name_low.startswith("ok-"):
         tid = name_low.replace("-", "_")
+        cleanup = ["HTGame.exe"] if "nte" in name_low else (["Client-Win64-Shipping.exe", "Wuthering Waves.exe"] if "ww" in name_low else [])
         return tid, {
             "enabled": True,
             "schedule_time": "06:00",
             "display_name": folder.name,
             "adapter": "ok_script",
             "log_glob": str(folder / "logs" / "app.*"),
+            "windows_task_name": "",
+            "watch_processes": ["pythonw.exe", *cleanup],
+            "cleanup_processes": cleanup,
+            "rerun_timeout_sec": 1500,
         }
 
     log_glob = ""
@@ -122,6 +143,10 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
         "display_name": folder.name,
         "adapter": "generic",
         "log_glob": log_glob,
+        "windows_task_name": "",
+        "watch_processes": [],
+        "cleanup_processes": [],
+        "rerun_timeout_sec": 1500,
     }
 
 
@@ -406,7 +431,7 @@ class MonitorPage(QWidget):
             "ForEach-Object { "
             "$tr = @($_.Triggers | ForEach-Object { $_.StartBoundary }) -join ','; "
             "$act = @($_.Actions | ForEach-Object { \"$($_.Execute) $($_.Arguments)\" }) -join ';'; "
-            "[PSCustomObject]@{ TaskName=$_.TaskName; Triggers=$tr; Action=$act } "
+            "[PSCustomObject]@{ TaskName=$_.TaskName; FullName=($_.TaskPath + $_.TaskName); Triggers=$tr; Action=$act } "
             "} | ConvertTo-Json -Depth 3"
         )
         res = subprocess.run(
@@ -427,11 +452,19 @@ class MonitorPage(QWidget):
         updated = 0
         for tid, t in self.main_win.cfg["tasks"].items():
             log_glob = t.get("log_glob", "")
-            hint = Path(log_glob).parent.parent.name.lower() if log_glob else tid.lower()
+            hints = [tid.lower(), (t.get("display_name") or "").lower()]
+            if log_glob:
+                p = Path(log_glob)
+                for anc in (p.parent.parent, p.parent.parent.parent):
+                    if anc.name and anc.name.lower() not in ("userdata", "logs", "debug", ""):
+                        hints.append(anc.name.lower())
+
             for wt in win_tasks:
                 act = (wt.get("Action") or "").lower()
-                if hint and hint in act:
-                    t["windows_task_name"] = wt.get("TaskName", "")
+                tname_low = (wt.get("TaskName") or "").lower()
+                if any(h and (h in act or h in tname_low) for h in hints):
+                    full_tn = (wt.get("FullName") or wt.get("TaskName") or "").lstrip("\\")
+                    t["windows_task_name"] = full_tn
                     times = re.findall(r"T(\d{2}:\d{2}):\d{2}", wt.get("Triggers") or "")
                     if times:
                         t["schedule_time"] = times[0]
@@ -477,18 +510,20 @@ class MonitorPage(QWidget):
         script = str(BASE_DIR / "orchestrator.py")
         args = f'"{script}"'
 
+        auto_rerun = self.main_win.cfg.get("auto_rerun_on_fail", True)
+        run_level = "Highest" if auto_rerun else "Limited"
         ps_cmd = (
-            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited; "
-            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries; "
+            f"$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel {run_level}; "
+            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 3); "
             f'$act = New-ScheduledTaskAction -Execute "{py}" -Argument \'{args}\' -WorkingDirectory "{BASE_DIR}"; '
             f'$trg = New-ScheduledTaskTrigger -Daily -At "{inspect_time}"; '
             'Register-ScheduledTask -TaskName "GachaOrchestrator_Inspect" -Action $act -Trigger $trg -Principal $principal -Settings $settings -Force | Out-Null'
         )
         res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd], capture_output=True, text=True)
         if res.returncode == 0:
-            InfoBar.success("巡檢排程已建立", f"每日 {inspect_time} 自動巡檢今日日誌並發送 Discord 戰報（不需管理員權限）", duration=5000, parent=self, position=InfoBarPosition.TOP)
+            InfoBar.success("巡檢排程已建立", f"每日 {inspect_time} 自動檢查日誌（權限：{run_level}）", duration=5000, parent=self, position=InfoBarPosition.TOP)
         else:
-            InfoBar.error("設定失敗", res.stderr or res.stdout, duration=6000, parent=self, position=InfoBarPosition.TOP)
+            InfoBar.error("權限不足", "已開啟自動補跑需以管理員權限建立排程，請對桌面捷徑按右鍵「以系統管理員身分執行」。", duration=6000, parent=self, position=InfoBarPosition.TOP)
 
 
 class HistoryPage(QWidget):
@@ -593,19 +628,37 @@ class SettingsPage(QWidget):
         ulay = QVBoxLayout(upd_card)
         ulay.setContentsMargins(16, 14, 16, 14)
         ulay.setSpacing(10)
-        ulay.addWidget(StrongBodyLabel(f"版本與自動更新（目前版本 v{get_local_version()}）", self))
-        ulay.addWidget(CaptionLabel("從 GitHub 自動拉取最新程式碼與範本，個人 .env、tasks.json 與歷史紀錄會完整保留。", self))
+        ulay.addWidget(StrongBodyLabel("巡檢與自動補跑策略", self))
+        self.sw_auto_rerun = SwitchButton(self)
+        self.sw_auto_rerun.setChecked(self.main_win.cfg.get("auto_rerun_on_fail", True))
+        self.sw_auto_rerun.setOnText("失敗時自動透過原排程串行補跑 1 次 (需最高權限排程)")
+        self.sw_auto_rerun.setOffText("僅檢查日誌並通知，不自動補跑")
+        self.sw_auto_rerun.checkedChanged.connect(self._toggle_auto_rerun)
+        ulay.addWidget(self.sw_auto_rerun)
+        root.addWidget(upd_card)
+
+        ver_card = CardWidget(self)
+        vlay = QVBoxLayout(ver_card)
+        vlay.setContentsMargins(16, 14, 16, 14)
+        vlay.setSpacing(10)
+        vlay.addWidget(StrongBodyLabel(f"版本與自動更新（目前版本 v{get_local_version()}）", self))
+        vlay.addWidget(CaptionLabel("從 GitHub 自動拉取最新程式碼與範本，個人 .env、tasks.json 與歷史紀錄會完整保留。", self))
         urow = QHBoxLayout()
         self.btn_check_update = PushButton(FIF.UPDATE, "檢查並更新", self)
         urow.addWidget(self.btn_check_update)
         urow.addStretch(1)
-        ulay.addLayout(urow)
-        root.addWidget(upd_card)
+        vlay.addLayout(urow)
+        root.addWidget(ver_card)
         root.addStretch(1)
 
         self.btn_save.clicked.connect(self._save_webhook)
         self.btn_test.clicked.connect(self._test_webhook)
         self.btn_check_update.clicked.connect(self._check_update)
+
+    def _toggle_auto_rerun(self, checked: bool) -> None:
+        self.main_win.cfg["auto_rerun_on_fail"] = checked
+        self.main_win.save_cfg()
+        InfoBar.success("已更新", "已切換自動補跑設定（請重新同步每日檢查排程以套用權限）。", parent=self, position=InfoBarPosition.TOP)
 
     def _save_webhook(self) -> None:
         url = self.ed_webhook.text().strip()

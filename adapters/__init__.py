@@ -17,7 +17,7 @@ ADAPTERS: Dict[str, Callable] = {
 }
 
 
-def analyze_task_log(adapter_name: str, task: dict, since_ts: float) -> dict:
+def analyze_task_log(adapter_name: str, task: dict, since_ts: float, offset: int = 0) -> dict:
     """Analyze the latest log file for a task using the configured adapter."""
     fn = ADAPTERS.get(adapter_name, parse_generic_log)
-    return fn(task, since_ts)
+    return fn(task, since_ts, offset=offset)

@@ -8,16 +8,16 @@ from .generic import find_latest_log, read_tail_lines
 
 STAGE_RE = re.compile(r"(?:开始执行|正在运行|开始)[:：\s]*([^\r\n]+)")
 DEFAULT_SUCCESS = ("所有任务已完成", "任务完成", "程序即将退出", "All tasks completed")
-DEFAULT_ERRORS = ("ERROR", "失败", "无法识别", "超时", "Exception")
+DEFAULT_ERRORS = ("ERROR", "CRITICAL", "Exception", "Traceback", "发生错误")
 
 
-def parse_march7th_log(task: dict, since_ts: float) -> dict:
+def parse_march7th_log(task: dict, since_ts: float, offset: int = 0) -> dict:
     """Parse March7th Assistant log for last stage and key failure lines."""
     log_path = find_latest_log(task.get("log_glob", ""), since_ts)
     if not log_path:
         return {"log_file": None, "sentinel_matched": False, "last_stage": None, "errors": [], "tail_lines": []}
 
-    lines = read_tail_lines(log_path)
+    lines = read_tail_lines(log_path, offset=offset)
     success_kws = tuple(task.get("success_keywords", [])) or DEFAULT_SUCCESS
     error_kws = tuple(task.get("error_keywords", [])) or DEFAULT_ERRORS
 
@@ -32,6 +32,8 @@ def parse_march7th_log(task: dict, since_ts: float) -> dict:
 
     errors = []
     for line in lines:
+        if "| INFO |" in line or "| DEBUG |" in line or "| TRACE |" in line:
+            continue
         if any(k in line for k in error_kws):
             cleaned = line.strip()[:200]
             if cleaned and cleaned not in errors:

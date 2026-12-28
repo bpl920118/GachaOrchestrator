@@ -5,16 +5,16 @@ from __future__ import annotations
 from .generic import find_latest_log, read_tail_lines
 
 DEFAULT_SUCCESS = ("全部任务已完成", "已完成全部任务", "All tasks completed", "Task finished")
-DEFAULT_ERRORS = ("ERROR", "ERR", "失败", "超时", "Exception")
+DEFAULT_ERRORS = ("ERROR", "[ERR]", "CRITICAL", "Exception", "Traceback", "任务失败", "执行失败")
 
 
-def parse_maa_log(task: dict, since_ts: float) -> dict:
+def parse_maa_log(task: dict, since_ts: float, offset: int = 0) -> dict:
     """Parse MAA / MaaEnd log for completion sentinel and recent errors."""
     log_path = find_latest_log(task.get("log_glob", ""), since_ts)
     if not log_path:
         return {"log_file": None, "sentinel_matched": False, "last_stage": None, "errors": [], "tail_lines": []}
 
-    lines = read_tail_lines(log_path)
+    lines = read_tail_lines(log_path, offset=offset)
     success_kws = tuple(task.get("success_keywords", [])) or DEFAULT_SUCCESS
     error_kws = tuple(task.get("error_keywords", [])) or DEFAULT_ERRORS
 
@@ -22,6 +22,8 @@ def parse_maa_log(task: dict, since_ts: float) -> dict:
 
     errors = []
     for line in lines:
+        if " INFO " in line or "[INF]" in line or " DEBUG " in line or " TRACE " in line:
+            continue
         if any(k in line for k in error_kws):
             cleaned = line.strip()[:200]
             if cleaned and cleaned not in errors:

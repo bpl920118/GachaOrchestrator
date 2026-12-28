@@ -11,13 +11,13 @@ DEFAULT_SUCCESS = ("任务全部完成", "All tasks completed", "DailyRoutineTas
 DEFAULT_ERRORS = ("ERROR", "CRITICAL", "Exception", "Traceback", "失败", "中断")
 
 
-def parse_ok_script_log(task: dict, since_ts: float) -> dict:
+def parse_ok_script_log(task: dict, since_ts: float, offset: int = 0) -> dict:
     """Parse ok-script log for completion sentinel, current stage, and errors."""
     log_path = find_latest_log(task.get("log_glob", ""), since_ts)
     if not log_path:
         return {"log_file": None, "sentinel_matched": False, "last_stage": None, "errors": [], "tail_lines": []}
 
-    lines = read_tail_lines(log_path)
+    lines = read_tail_lines(log_path, offset=offset)
     success_kws = tuple(task.get("success_keywords", [])) or DEFAULT_SUCCESS
     error_kws = tuple(task.get("error_keywords", [])) or DEFAULT_ERRORS
 
