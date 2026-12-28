@@ -18,6 +18,7 @@
       "timeout_sec": 1800,
       "max_retries": 0,
       "cleanup_processes": ["MAA.exe"],
+      "windows_task_name": "",
       "adapter": "maa",
       "log_glob": "C:\\Path\\To\\MAA\\debug\\asst.log"
     },
@@ -37,7 +38,8 @@
       "min_valid_sec": 120,
       "max_retries": 1,
       "retry_delay_sec": 30,
-      "cleanup_processes": ["NTE.exe"],
+      "cleanup_processes": ["HTGame.exe"],
+      "windows_task_name": "日常任务_63d23afb",
       "adapter": "ok_script",
       "log_glob": "C:\\Path\\To\\OK-NTE\\logs\\app.*"
     },
@@ -55,6 +57,7 @@
       "timeout_sec": 5400,
       "max_retries": 0,
       "cleanup_processes": ["StarRail.exe", "March7th Assistant.exe", "m7a.exe"],
+      "windows_task_name": "March7thAssistantAutostart",
       "adapter": "march7th",
       "log_glob": "C:\\Path\\To\\March7thAssistant\\userdata\\logs\\20*.log"
     }

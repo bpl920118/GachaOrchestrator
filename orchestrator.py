@@ -245,11 +245,61 @@ def run_single_task(task_id: str, task: dict, dry_run: bool = False) -> dict:
     }
 
 
+def inspect_single_task(task_id: str, task: dict) -> dict:
+    """Read-only inspection of today's log without launching or killing any process."""
+    name = task.get("display_name", task_id)
+    if not task.get("enabled", True):
+        return {"id": task_id, "name": name, "status": "SKIPPED", "attempts": 0, "duration_sec": 0, "errors": []}
+
+    today_start = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    adapter = task.get("adapter", "generic")
+    log_info = analyze_task_log(adapter, task, today_start)
+
+    if not log_info.get("log_file"):
+        status = "MISSING_LOG"
+    elif log_info.get("errors"):
+        status = "WARN_ERRORS"
+    elif log_info.get("sentinel_matched"):
+        status = "OK"
+    else:
+        status = "INCOMPLETE"
+
+    return {
+        "id": task_id,
+        "name": name,
+        "status": status,
+        "attempts": 1,
+        "duration_sec": 0,
+        "last_stage": log_info.get("last_stage"),
+        "errors": log_info.get("errors", []),
+        "log_file": log_info.get("log_file"),
+        "screenshot": None,
+    }
+
+
+def rerun_via_scheduler(task_id: str, task: dict) -> tuple[bool, str]:
+    """Trigger the tool's own Windows Scheduled Task (inherits its original UAC/Admin setup)."""
+    tn = (task.get("windows_task_name") or "").strip()
+    if tn:
+        res = subprocess.run(["schtasks", "/Run", "/TN", tn], capture_output=True, text=True)
+        if res.returncode == 0:
+            return True, f"已透過原 Windows 排程「{tn}」觸發重跑。"
+        return False, f"觸發排程「{tn}」失敗: {res.stderr or res.stdout}"
+
+    cmd = task.get("cmd", [])
+    if not cmd:
+        return False, f"任務 {task_id} 沒有設定原排程名稱或執行檔。"
+    subprocess.Popen(cmd, cwd=task.get("cwd") or None)
+    return True, f"已直接啟動 {cmd[0]}。"
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="GachaOrchestrator - 模組化二遊串行自動化調度器")
+    parser = argparse.ArgumentParser(description="GachaOrchestrator - 模組化二遊串行/巡檢調度器")
     parser.add_argument("--config", default=str(BASE_DIR / "tasks.json"), help="設定檔路徑 (預設 tasks.json)")
     parser.add_argument("--profile", help="執行設定檔中的指定 profile (例如 morning / afternoon)")
     parser.add_argument("--task", help="僅執行單一任務 ID")
+    parser.add_argument("--inspect", action="store_true", help="純日誌巡檢模式：只掃今日最新 Log 並發戰報，不啟動遊戲")
+    parser.add_argument("--rerun", help="透過原 Windows 排程重跑指定任務 ID")
     parser.add_argument("--dry-run", action="store_true", help="僅檢查各任務路徑與設定，不實際啟動遊戲")
     parser.add_argument("--no-notify", action="store_true", help="不發送 Discord Webhook")
     args = parser.parse_args()
@@ -264,6 +314,14 @@ def main() -> int:
     cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
     tasks_map: Dict[str, dict] = cfg.get("tasks", {})
     profiles: Dict[str, List[str]] = cfg.get("profiles", {})
+
+    if args.rerun:
+        if args.rerun not in tasks_map:
+            print(f"[Error] 找不到任務: {args.rerun}")
+            return 1
+        ok, msg = rerun_via_scheduler(args.rerun, tasks_map[args.rerun])
+        print(msg)
+        return 0 if ok else 1
 
     if args.task:
         queue = [args.task]
@@ -283,7 +341,7 @@ def main() -> int:
         profile_name = default_profile
 
     lock_fp = None
-    if not args.dry_run:
+    if not args.dry_run and not args.inspect:
         lock_fp = acquire_mutex()
         if lock_fp is None:
             print("[Mutex] 已有另一個 GachaOrchestrator 實例正在執行中，本次退出以避免視窗衝突。")
@@ -296,7 +354,10 @@ def main() -> int:
             if tid not in tasks_map:
                 results.append({"id": tid, "name": tid, "status": "FAILED", "attempts": 0, "duration_sec": 0, "errors": [f"tasks.json 未定義任務: {tid}"]})
                 continue
-            res = run_single_task(tid, tasks_map[tid], dry_run=args.dry_run)
+            if args.inspect:
+                res = inspect_single_task(tid, tasks_map[tid])
+            else:
+                res = run_single_task(tid, tasks_map[tid], dry_run=args.dry_run)
             results.append(res)
     finally:
         if lock_fp is not None:

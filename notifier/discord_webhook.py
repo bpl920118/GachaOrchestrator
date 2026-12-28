@@ -15,6 +15,8 @@ STATUS_ICON = {
     "OK": "✅",
     "HEALED": "🔄",
     "WARN_ERRORS": "⚠️",
+    "INCOMPLETE": "⚠️",
+    "MISSING_LOG": "❓",
     "TIMEOUT": "❌",
     "FAILED": "❌",
     "DRY_RUN": "🧪",

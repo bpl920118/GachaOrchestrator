@@ -263,11 +263,13 @@ class SchedulePage(QWidget):
         header.addStretch(1)
 
         self.btn_dry = PushButton(FIF.CHECKBOX, "檢查路徑", self)
-        self.btn_run_one = PushButton(FIF.PLAY, "單跑選中", self)
-        self.btn_run_slot = PrimaryPushButton(FIF.PLAY_SOLID, "立即執行選中時段", self)
-        self.btn_sync = PushButton(FIF.SYNC, "同步 Windows 排程", self)
+        self.btn_inspect = PrimaryPushButton(FIF.SEARCH, "巡檢今日日誌", self)
+        self.btn_rerun = PushButton(FIF.PLAY, "原排程重跑", self)
+        self.btn_run_slot = PushButton(FIF.PLAY_SOLID, "接力執行時段", self)
+        self.btn_sync = PushButton(FIF.SYNC, "同步巡檢排程", self)
         header.addWidget(self.btn_dry)
-        header.addWidget(self.btn_run_one)
+        header.addWidget(self.btn_inspect)
+        header.addWidget(self.btn_rerun)
         header.addWidget(self.btn_run_slot)
         header.addWidget(self.btn_sync)
         root.addLayout(header)
@@ -353,6 +355,8 @@ class SchedulePage(QWidget):
         self.sp_retries = SpinBox(self)
         self.sp_retries.setRange(0, 5)
         self.ed_cleanup = LineEdit(self)
+        self.ed_win_task = LineEdit(self)
+        self.ed_win_task.setPlaceholderText("選填：該工具原本的 Windows 排程名稱")
         self.ed_log = LineEdit(self)
         self.lbl_success_kws = BodyLabel("成功關鍵字", self)
         self.ed_success_kws = LineEdit(self)
@@ -374,6 +378,7 @@ class SchedulePage(QWidget):
         form.addRow(BodyLabel("超時 (分)", self), self.sp_timeout)
         form.addRow(BodyLabel("失敗重試", self), self.sp_retries)
         form.addRow(BodyLabel("清理進程", self), self.ed_cleanup)
+        form.addRow(BodyLabel("原排程名稱", self), self.ed_win_task)
         form.addRow(BodyLabel("Log 路徑", self), self.ed_log)
 
         self.cb_adapter.currentTextChanged.connect(self._toggle_generic_fields)
@@ -410,7 +415,8 @@ class SchedulePage(QWidget):
         self.btn_browse_exe.clicked.connect(self._browse_exe)
         self.btn_save_item.clicked.connect(self._apply_editor)
         self.btn_dry.clicked.connect(self._dry_run)
-        self.btn_run_one.clicked.connect(self._run_one)
+        self.btn_inspect.clicked.connect(self._inspect_today)
+        self.btn_rerun.clicked.connect(self._rerun_selected)
         self.btn_run_slot.clicked.connect(self._run_slot)
         self.btn_sync.clicked.connect(self._sync_schedules)
 
@@ -485,6 +491,7 @@ class SchedulePage(QWidget):
         self.sp_timeout.setValue(max(1, int(t.get("timeout_sec", 1800) / 60)))
         self.sp_retries.setValue(int(t.get("max_retries", 0)))
         self.ed_cleanup.setText(", ".join(t.get("cleanup_processes", [])))
+        self.ed_win_task.setText(t.get("windows_task_name", ""))
         self.ed_log.setText(t.get("log_glob", ""))
 
     def _browse_exe(self) -> None:
@@ -515,6 +522,7 @@ class SchedulePage(QWidget):
         t["timeout_sec"] = self.sp_timeout.value() * 60
         t["max_retries"] = self.sp_retries.value()
         t["cleanup_processes"] = [c.strip() for c in self.ed_cleanup.text().split(",") if c.strip()]
+        t["windows_task_name"] = self.ed_win_task.text().strip()
         t["log_glob"] = self.ed_log.text().strip()
         succ = [k.strip() for k in self.ed_success_kws.text().split(",") if k.strip()]
         errs = [k.strip() for k in self.ed_error_kws.text().split(",") if k.strip()]
@@ -609,10 +617,14 @@ class SchedulePage(QWidget):
         prof = self.current_selection[0] if self.current_selection else "morning"
         self._start_runner(["--profile", prof, "--dry-run"])
 
-    def _run_one(self) -> None:
+    def _inspect_today(self) -> None:
+        prof = self.current_selection[0] if self.current_selection else "morning"
+        self._start_runner(["--profile", prof, "--inspect"])
+
+    def _rerun_selected(self) -> None:
         if not self.current_selection:
             return
-        self._start_runner(["--task", self.current_selection[1]])
+        self._start_runner(["--rerun", self.current_selection[1]])
 
     def _run_slot(self) -> None:
         prof = self.current_selection[0] if self.current_selection else "morning"
@@ -634,35 +646,33 @@ class SchedulePage(QWidget):
         self.main_win.history_page.reload_report()
 
     def _sync_schedules(self) -> None:
+        from PyQt5.QtWidgets import QInputDialog
+
+        inspect_time, ok = QInputDialog.getText(
+            self,
+            "設定每日日誌巡檢時間",
+            "各腳本維持原排程執行，請問每天幾點掃描今日日誌並發送 Discord 戰報？(24H HH:MM)",
+            text="09:00",
+        )
+        if not ok or not inspect_time.strip():
+            return
+
         py = sys.executable.replace("python.exe", "pythonw.exe")
         if not Path(py).is_file():
             py = sys.executable
         script = str(BASE_DIR / "orchestrator.py")
+        args = f'"{script}" --profile morning --inspect'
 
-        ps_lines = [
-            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest",
-            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4)",
-        ]
-        synced = []
-        for st, prof in self._sorted_profiles():
-            if not self.main_win.cfg.get("profiles", {}).get(prof):
-                continue
-            tn = f"GachaOrchestrator_{prof}"
-            args = f'"{script}" --profile {prof}'
-            ps_lines.append(
-                f'$act = New-ScheduledTaskAction -Execute "{py}" -Argument \'{args}\' -WorkingDirectory "{BASE_DIR}"; '
-                f'$trg = New-ScheduledTaskTrigger -Daily -At "{st}"; '
-                f'Register-ScheduledTask -TaskName "{tn}" -Action $act -Trigger $trg -Principal $principal -Settings $settings -Force | Out-Null'
-            )
-            synced.append(f"{st} ({prof})")
-
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "; ".join(ps_lines)],
-            capture_output=True,
-            text=True,
+        ps_cmd = (
+            "$principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest; "
+            "$settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 1); "
+            f'$act = New-ScheduledTaskAction -Execute "{py}" -Argument \'{args}\' -WorkingDirectory "{BASE_DIR}"; '
+            f'$trg = New-ScheduledTaskTrigger -Daily -At "{inspect_time.strip()}"; '
+            'Register-ScheduledTask -TaskName "GachaOrchestrator_Inspect" -Action $act -Trigger $trg -Principal $principal -Settings $settings -Force | Out-Null'
         )
+        res = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd], capture_output=True, text=True)
         if res.returncode == 0:
-            InfoBar.success("排程同步成功", f"已同步：{', '.join(synced)}（含開機補跑）", duration=5000, parent=self, position=InfoBarPosition.TOP)
+            InfoBar.success("巡檢排程已建立", f"每日 {inspect_time.strip()} 自動巡檢今日日誌並發送戰報（含開機補跑）", duration=5000, parent=self, position=InfoBarPosition.TOP)
         else:
             InfoBar.error("權限不足", "請對桌面捷徑按右鍵「以系統管理員身分執行」後再同步排程。", duration=6000, parent=self, position=InfoBarPosition.TOP)
 
