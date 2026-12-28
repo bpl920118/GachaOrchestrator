@@ -182,12 +182,30 @@ def main() -> int:
         label = "daily-inspect"
 
     started_dt = datetime.now()
-    results: List[dict] = []
+    initial_results: List[dict] = [inspect_task(tid, tasks_map[tid]) for tid in ordered_ids]
+    need_rerun = [
+        tid
+        for tid, res in zip(ordered_ids, initial_results)
+        if auto_rerun and res["status"] in ("WARN_ERRORS", "INCOMPLETE", "MISSING_LOG") and tasks_map[tid].get("windows_task_name")
+    ]
 
-    for tid in ordered_ids:
-        t = tasks_map[tid]
-        res = inspect_task(tid, t)
-        if auto_rerun and res["status"] in ("WARN_ERRORS", "INCOMPLETE", "MISSING_LOG") and t.get("windows_task_name"):
+    webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
+    if need_rerun and not args.no_notify and webhook_url:
+        pre_report = {
+            "profile": f"{label} (初檢，準備補跑 {len(need_rerun)} 項)",
+            "webhook_username": cfg.get("webhook_username", "二遊腳本監督員"),
+            "started_at_short": started_dt.strftime("%H:%M"),
+            "finished_at_short": datetime.now().strftime("%H:%M"),
+            "total_duration_sec": 0,
+            "ok_count": sum(1 for r in initial_results if r["status"] == "OK"),
+            "results": initial_results,
+        }
+        send_discord_webhook(webhook_url, pre_report)
+
+    results: List[dict] = []
+    for tid, res in zip(ordered_ids, initial_results):
+        if tid in need_rerun:
+            t = tasks_map[tid]
             print(f"[{tid}] 偵測到狀態 {res['status']}，透過原排程「{t['windows_task_name']}」串行補跑 1 次...")
             res = rerun_via_windows_scheduler(tid, t)
         results.append(res)
@@ -212,7 +230,6 @@ def main() -> int:
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
     if not args.no_notify:
-        webhook_url = os.environ.get("DISCORD_WEBHOOK_URL", "").strip()
         if webhook_url:
             sent = send_discord_webhook(webhook_url, report)
             print(f"[Webhook] 發送結果: {'成功' if sent else '失敗'}")

@@ -446,8 +446,8 @@ class MonitorPage(QWidget):
         if self.runner and self.runner.isRunning():
             return
         self.txt_console.clear()
-        self.lbl_status.setText("巡檢今日日誌中...")
-        self.runner = InspectThread([])
+        self.lbl_status.setText("正在檢查今日日誌並發送通知...")
+        self.runner = InspectThread(["--no-heal"])
         self.runner.line_ready.connect(self.txt_console.appendPlainText)
         self.runner.finished_code.connect(self._on_done)
         self.runner.start()
