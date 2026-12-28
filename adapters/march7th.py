@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .generic import find_latest_log, read_tail_lines
+from .generic import filter_lines_since_date, find_latest_log, read_tail_lines
 
 STAGE_RE = re.compile(r"(?:开始执行|正在运行|开始)[:：\s]*([^\r\n]+)")
 DEFAULT_SUCCESS = ("所有任务已完成", "任务完成", "程序即将退出", "All tasks completed")
@@ -18,6 +18,8 @@ def parse_march7th_log(task: dict, since_ts: float, offset: int = 0) -> dict:
         return {"log_file": None, "sentinel_matched": False, "last_stage": None, "errors": [], "tail_lines": []}
 
     lines = read_tail_lines(log_path, offset=offset)
+    if offset == 0:
+        lines = filter_lines_since_date(lines, since_ts)
     success_kws = tuple(task.get("success_keywords", [])) or DEFAULT_SUCCESS
     error_kws = tuple(task.get("error_keywords", [])) or DEFAULT_ERRORS
 

@@ -77,13 +77,13 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "rerun_timeout_sec": 1800,
         }
 
-    if (folder / "debug" / "asst.log").is_file() or name_low == "maa":
+    if (folder / "debug" / "gui.log").is_file() or (folder / "debug" / "asst.log").is_file() or name_low == "maa":
         return "maa", {
             "enabled": True,
             "schedule_time": "04:00",
             "display_name": "MAA",
             "adapter": "maa",
-            "log_glob": str(folder / "debug" / "asst.log"),
+            "log_glob": str(folder / "debug" / "gui.log"),
             "windows_task_name": "",
             "watch_processes": ["MAA.exe"],
             "cleanup_processes": ["MAA.exe"],
@@ -109,7 +109,7 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
             "schedule_time": "08:00",
             "display_name": "yes-bd2",
             "adapter": "ok_script",
-            "log_glob": str(folder / "logs" / "app.*.txt"),
+            "log_glob": str(folder / "data" / "apps" / "yes-bd2" / "working" / "logs" / "ok-script*.log"),
             "windows_task_name": "",
             "watch_processes": ["pythonw.exe", "BrownDust II.exe"],
             "cleanup_processes": ["BrownDust II.exe"],
@@ -119,12 +119,14 @@ def detect_monitor_template(folder: Path) -> tuple[str, dict]:
     if (folder / "data" / "apps").is_dir() or name_low.startswith("ok-"):
         tid = name_low.replace("-", "_")
         cleanup = ["HTGame.exe"] if "nte" in name_low else (["Client-Win64-Shipping.exe", "Wuthering Waves.exe"] if "ww" in name_low else [])
+        sub_apps = [d for d in (folder / "data" / "apps").iterdir() if d.is_dir()] if (folder / "data" / "apps").is_dir() else []
+        app_folder = sub_apps[0] if sub_apps else folder
         return tid, {
             "enabled": True,
             "schedule_time": "06:00",
             "display_name": folder.name,
             "adapter": "ok_script",
-            "log_glob": str(folder / "logs" / "app.*"),
+            "log_glob": str(app_folder / "working" / "logs" / "ok-script*.log"),
             "windows_task_name": "",
             "watch_processes": ["pythonw.exe", *cleanup],
             "cleanup_processes": cleanup,

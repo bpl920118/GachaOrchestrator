@@ -4,8 +4,28 @@ from __future__ import annotations
 
 import glob
 import os
+import re
+from datetime import datetime
 from pathlib import Path
 from typing import List, Optional
+
+DATE_PREFIX_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
+
+
+def filter_lines_since_date(lines: List[str], since_ts: float) -> List[str]:
+    """If lines carry YYYY-MM-DD timestamps, drop lines from earlier dates."""
+    if since_ts <= 0:
+        return lines
+    min_date = datetime.fromtimestamp(since_ts).strftime("%Y-%m-%d")
+    filtered: List[str] = []
+    keep = True
+    for line in lines:
+        m = DATE_PREFIX_RE.search(line[:32])
+        if m:
+            keep = m.group(1) >= min_date
+        if keep:
+            filtered.append(line)
+    return filtered
 
 
 def find_latest_log(log_glob: str, since_ts: float) -> Optional[Path]:
