@@ -1,74 +1,113 @@
-"""One-way Discord Webhook notifier with Embed summary and failure screenshots."""
+"""One-way Discord Webhook notifier with concise, human-readable Chinese summaries."""
 
 from __future__ import annotations
 
 import json
 import mimetypes
 import os
+import re
 import urllib.error
 import urllib.request
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import List
 
-STATUS_ICON = {
-    "OK": "✅",
-    "HEALED": "🔄",
-    "WARN_ERRORS": "⚠️",
-    "INCOMPLETE": "⚠️",
-    "MISSING_LOG": "❓",
-    "TIMEOUT": "❌",
-    "FAILED": "❌",
-    "DRY_RUN": "🧪",
-    "SKIPPED": "⏭️",
-}
+# Map noisy technical errors into short plain-language reasons (None = ignore noise)
+ERROR_TRANSLATIONS: list[tuple[str, str | None]] = [
+    ("Failed to set startup", None),
+    ("请关闭帧率监控HUD", None),
+    ("工具箱-游戏截图", None),
+    ("当前界面：未知", None),
+    ("无法识别当前游戏界面", "無法識別遊戲畫面（可能被遮擋或畫面異常）"),
+    ("try_capture_a_frame", "無法擷取遊戲畫面（視窗可能被關閉或最小化）"),
+    ("CombatCheck:target_enemy failed", "戰鬥索敵曾重試"),
+    ("連線失敗", "遊戲連線失敗"),
+    ("可用幹員不足", "基建可用幹員不足"),
+    ("保存运行历史失败", "寫入歷史紀錄權限不足"),
+    ("更新", "遇到遊戲更新中斷"),
+]
 
 
-def _format_duration(seconds: int) -> str:
-    if seconds < 60:
-        return f"{seconds}s"
-    mins, secs = divmod(seconds, 60)
-    if mins < 60:
-        return f"{mins}m {secs}s" if secs else f"{mins}m"
-    hrs, mins = divmod(mins, 60)
-    return f"{hrs}h {mins}m"
+def _humanize_stage(stage: str | None) -> str | None:
+    if not stage:
+        return None
+    cleaned = re.sub(r"[-=_]{3,}", "", stage).strip()
+    return cleaned or None
+
+
+def _humanize_errors(raw_errors: list[str]) -> list[str]:
+    reasons: list[str] = []
+    for err in raw_errors:
+        matched = False
+        for key, label in ERROR_TRANSLATIONS:
+            if key in err:
+                matched = True
+                if label and label not in reasons:
+                    reasons.append(label)
+                break
+        if not matched:
+            # Strip leading timestamp/logger prefix for readability
+            short = re.sub(r"^\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}[^\]]*\]?\s*\|?\s*(ERROR|ERR|WARN)?\s*\|?\s*", "", err).strip()
+            short = short[:80]
+            if short and short not in reasons:
+                reasons.append(short)
+    return reasons[:2]
 
 
 def build_discord_payload(report: dict) -> tuple[dict, List[Path]]:
-    """Build Discord Webhook JSON payload and list of screenshot files to attach."""
+    """Build clean, human-readable Discord Webhook Embed payload."""
     results = report.get("results", [])
-    has_failure = any(r["status"] in ("TIMEOUT", "FAILED") for r in results)
-    has_warn = any(r["status"] in ("WARN_ERRORS", "HEALED", "INCOMPLETE", "MISSING_LOG") for r in results)
-
-    color = 0xE74C3C if has_failure else (0xF39C12 if has_warn else 0x2ECC71)
-    title = (
-        f"📋 二遊自動化戰報｜{report.get('profile', 'custom')} "
-        f"({report.get('started_at_short', '')} ～ {report.get('finished_at_short', '')})"
-    )
+    now_str = datetime.now().strftime("%m/%d %H:%M")
 
     lines: List[str] = []
     attachments: List[Path] = []
+    ok_total = 0
+    has_fail = False
+    has_warn = False
 
     for r in results:
-        icon = STATUS_ICON.get(r["status"], "❔")
-        dur = _format_duration(r.get("duration_sec", 0))
-        retry_note = f"｜重試 {r['attempts'] - 1} 次" if r.get("attempts", 1) > 1 else ""
-        line = f"{icon} **{r['name']}**｜`{dur}`{retry_note}｜`{r['status']}`"
-        lines.append(line)
+        status = r["status"]
+        name = r["name"]
+        stage = _humanize_stage(r.get("last_stage"))
+        reasons = _humanize_errors(r.get("errors", []))
+        sentinel = r.get("sentinel_matched", False)
 
-        if r.get("last_stage") and r["status"] != "OK":
-            lines.append(f"└ 最後階段：`{r['last_stage']}`")
-        if r.get("errors"):
-            for err in r["errors"][-2:]:
-                lines.append(f"└ `{err[:140]}`")
+        if status == "SKIPPED":
+            continue
+
+        if status == "OK" or (status == "WARN_ERRORS" and not reasons):
+            ok_total += 1
+            lines.append(f"✅ **{name}** — 已完成")
+        elif status == "WARN_ERRORS" and sentinel:
+            ok_total += 1
+            note = f"（{reasons[0]}，已正常結束）" if reasons else "（過程有小重試，已正常結束）"
+            lines.append(f"✅ **{name}** — 已完成 {note}")
+        elif status == "HEALED":
+            ok_total += 1
+            lines.append(f"🔄 **{name}** — 自動補跑完成")
+        elif status in ("WARN_ERRORS", "FAILED", "TIMEOUT"):
+            has_fail = True
+            detail = "；".join(reasons) if reasons else "執行發生錯誤"
+            if stage:
+                lines.append(f"❌ **{name}** — 卡在「{stage}」：{detail}")
+            else:
+                lines.append(f"❌ **{name}** — {detail}")
+        elif status == "INCOMPLETE":
+            has_warn = True
+            lines.append(f"⚠️ **{name}** — 未完成（可能中途被關閉）")
+        elif status == "MISSING_LOG":
+            has_warn = True
+            lines.append(f"❓ **{name}** — 今日尚未執行")
 
         shot = r.get("screenshot")
         if shot and Path(shot).is_file() and len(attachments) < 4:
             attachments.append(Path(shot))
 
-    description = "\n".join(lines) if lines else "沒有可執行的任務。"
-    if len(description) > 3900:
-        description = description[:3900] + "\n...(略)"
+    color = 0xE74C3C if has_fail else (0xF39C12 if has_warn else 0x2ECC71)
+    active_count = sum(1 for r in results if r["status"] != "SKIPPED")
+    title = f"📋 每日腳本檢查報告（{now_str}）"
+    description = "\n".join(lines) if lines else "沒有啟用的監控項目。"
 
     payload = {
         "username": report.get("webhook_username", "二遊腳本監督員"),
@@ -77,9 +116,7 @@ def build_discord_payload(report: dict) -> tuple[dict, List[Path]]:
                 "title": title,
                 "description": description,
                 "color": color,
-                "footer": {
-                    "text": f"總耗時 {_format_duration(report.get('total_duration_sec', 0))}｜成功 {report.get('ok_count', 0)}/{len(results)}"
-                },
+                "footer": {"text": f"正常完成 {ok_total}/{active_count}"},
             }
         ],
     }
@@ -100,7 +137,7 @@ def send_discord_webhook(webhook_url: str, report: dict) -> bool:
             data=data,
             headers={
                 "Content-Type": "application/json",
-                "User-Agent": "GachaOrchestrator/1.0",
+                "User-Agent": "GachaOrchestrator/2.2",
             },
             method="POST",
         )
@@ -131,7 +168,7 @@ def send_discord_webhook(webhook_url: str, report: dict) -> bool:
             data=data,
             headers={
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
-                "User-Agent": "GachaOrchestrator/1.0",
+                "User-Agent": "GachaOrchestrator/2.2",
             },
             method="POST",
         )

@@ -90,6 +90,7 @@ def inspect_task(task_id: str, task: dict, since_ts: float | None = None, offset
         "id": task_id,
         "name": name,
         "status": status,
+        "sentinel_matched": bool(log_info.get("sentinel_matched")),
         "attempts": 1,
         "duration_sec": 0,
         "last_stage": log_info.get("last_stage"),
