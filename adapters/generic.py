@@ -1,0 +1,79 @@
+"""Generic log adapter: works with any script via configurable keywords."""
+
+from __future__ import annotations
+
+import glob
+import os
+from pathlib import Path
+from typing import List, Optional
+
+
+def find_latest_log(log_glob: str, since_ts: float) -> Optional[Path]:
+    """Return the newest log file matching log_glob modified at or after since_ts."""
+    if not log_glob:
+        return None
+    matches = [Path(p) for p in glob.glob(log_glob) if os.path.isfile(p)]
+    if not matches:
+        return None
+    matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    newest = matches[0]
+    if newest.stat().st_mtime < since_ts - 5:
+        return None
+    return newest
+
+
+def read_tail_lines(path: Path, max_bytes: int = 262144) -> List[str]:
+    """Read the tail of a log file safely with UTF-8 / GBK fallback."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        if size > max_bytes:
+            f.seek(size - max_bytes)
+        raw = f.read()
+    for enc in ("utf-8", "gb18030", "cp950"):
+        try:
+            return raw.decode(enc).splitlines()
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="ignore").splitlines()
+
+
+def parse_generic_log(task: dict, since_ts: float) -> dict:
+    """Extract success sentinel, last stage, and recent error lines."""
+    log_path = find_latest_log(task.get("log_glob", ""), since_ts)
+    if not log_path:
+        return {
+            "log_file": None,
+            "sentinel_matched": False,
+            "last_stage": None,
+            "errors": [],
+            "tail_lines": [],
+        }
+
+    lines = read_tail_lines(log_path)
+    success_kws = task.get("success_keywords", [])
+    error_kws = task.get("error_keywords", ["ERROR", "CRITICAL", "Exception", "Traceback"])
+    stage_kws = task.get("stage_keywords", [])
+
+    sentinel_matched = any(any(k in line for k in success_kws) for line in lines) if success_kws else False
+
+    last_stage = None
+    if stage_kws:
+        for line in reversed(lines):
+            if any(k in line for k in stage_kws):
+                last_stage = line.strip()[:160]
+                break
+
+    errors = []
+    for line in lines:
+        if any(k in line for k in error_kws):
+            cleaned = line.strip()[:200]
+            if cleaned and cleaned not in errors:
+                errors.append(cleaned)
+
+    return {
+        "log_file": str(log_path),
+        "sentinel_matched": sentinel_matched,
+        "last_stage": last_stage,
+        "errors": errors[-5:],
+        "tail_lines": [l.strip() for l in lines[-40:] if l.strip()],
+    }
